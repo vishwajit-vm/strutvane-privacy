@@ -126,10 +126,13 @@ export function createHandlers(options: HandlerOptions): PrivacyHandlers {
     ])
   }
 
-  const codeOf = (input: Readonly<Record<string, unknown>>): unknown => {
+  /**
+   * The code, when one was sent. Whether one is needed depends on the request's kind (exports and
+   * erasures are confirmed separately), so the service decides that.
+   */
+  const codeOf = (input: Readonly<Record<string, unknown>>): string | undefined => {
     const code = member(input, 'code')
-    if (options.settings.erasure.confirmation === 'reauth') return undefined
-    if (code === undefined) throw invalid([issue(['code'], 'required', {}, catalog)])
+    if (code === undefined) return undefined
     if (typeof code !== 'string' || code.length > 64)
       throw invalid([issue(['code'], 'invalid_code', {}, catalog)])
     return code

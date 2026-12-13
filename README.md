@@ -96,7 +96,7 @@ tableSource({ name: 'notifications', table: 'notifications', match: (u) => ({ no
 A user asks with `POST /api/privacy/requests { "kind": "export" }`, then confirms with the code mailed to them (`POST …/confirm { "code" }`): an export is all of a person's data, so a stolen session alone must not be enough (`exports.confirmation`: `code` by default, `reauth`, or `none`). A queued job asks every source about that user (and only that user), builds one JSON document, encrypts it with your app key and stores it on a private disk. When it is ready, the user is notified (the in-app bell, by default) and `GET /api/privacy/requests/{id}` answers a `download_url`:
 
 - valid for 10 minutes (`exports.linkMinutes`), signed for that request only;
-- for the signed-in user the data is about, and nobody else (not even the admin who asked for it);
+- for the signed-in user the data is about, and nobody else (not even the admin who asked for it); with `exports.confirmation: 'reauth'` the download asks your re-authentication check again, the strongest setting when your app has one;
 - **once**: the first download deletes the file; a ready export no one downloads is deleted after 72 hours (`exports.keepHours`).
 
 A source that throws, times out (`exports.sourceTimeoutSeconds`) or returns something that isn't plain data fails the export (it is retried, then marked `failed`): an incomplete copy is never handed out as "your data". Exports over `exports.maxBytes` (25 MiB) fail too.
@@ -150,7 +150,7 @@ People who handle requests for others (a privacy officer answering an email) use
 | `create(user, { kind, userId })` | file a request for a user: check that the user belongs to the admin's team |
 | `cancel(user, { request })` | cancel a request before it runs |
 
-An admin's erasure is confirmed with a code mailed to the admin, has the same cooling-off, and in a team reaches only that team's data. An admin's export is downloadable only by the user it is about.
+Confirming as an admin needs both `viewAny` and `create`. An admin's erasure (or export) is confirmed with a code mailed to the admin, has the same cooling-off, and in a team reaches only that team's data. An admin's export is downloadable only by the user it is about.
 
 ## The API
 

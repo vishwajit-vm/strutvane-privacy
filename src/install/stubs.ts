@@ -195,7 +195,7 @@ export function migrationSource(tenancy: boolean, column = 'tenant_id'): string 
 // Privacy (@strutvane/privacy). Times are epoch milliseconds. { internal: true }: no API resource
 // and no admin screen of their own.
 // - privacy_requests: exports and erasures. user_id is cleared when the user's erasure completes
-//   (subject_ref, a keyed pseudonym, stays). confirm_hash is the SHA-256 of a mailed code.
+//   (subject_ref, a keyed pseudonym, stays). confirm_hash is a keyed hash (HMAC) of a mailed code.
 // - privacy_consents: the append-only consent history.
 // - privacy_audit: a tamper-evident chain without personal data (seq, prev_hash, hash). On
 //   PostgreSQL, grant the runtime role INSERT but not UPDATE/DELETE on it.

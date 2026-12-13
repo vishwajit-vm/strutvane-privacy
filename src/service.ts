@@ -28,6 +28,7 @@ import { eraseAll } from './eraser.ts'
 import { errorFields, PrivacyProblem } from './errors.ts'
 import { buildExport, ExportFailure } from './exporter.ts'
 import { ExportFileError, type ExportFiles } from './files.ts'
+import { invalid, issue } from './http/request.ts'
 import { formatMessage } from './messages.ts'
 import type { PrivacyNotifier } from './notify.ts'
 import { rowModel } from './orm.ts'
@@ -259,6 +260,9 @@ export class PrivacyService {
     if (this.#confirmation(request.kind) === 'reauth') {
       if (!(await this.#reauthenticated(ctx))) throw new PrivacyProblem('privacy_reauth_required')
     } else {
+      // A missing code is a malformed request, not a wrong guess: it uses up no attempt.
+      if (code === undefined)
+        throw invalid([issue(['code'], 'required', {}, this.#o.settings.messages)])
       await this.#checkCode(request, code, now, me)
     }
     return request.kind === 'export'
@@ -341,6 +345,10 @@ export class PrivacyService {
       (request.expiresAt ?? 0) <= now
     )
       throw new PrivacyProblem('privacy_export_gone')
+    // With re-authentication as the export's confirmation, the download asks again: a session
+    // taken over after the export was confirmed still can't take the copy.
+    if (this.#o.settings.exports.confirmation === 'reauth' && !(await this.#reauthenticated(ctx)))
+      throw new PrivacyProblem('privacy_reauth_required')
     if (peek) return undefined
     const claimed = await this.#o.store.transition(
       request.id,
@@ -585,11 +593,13 @@ export class PrivacyService {
     const request = claimed
     const subject = this.#subjectOf(request)
     if (subject === undefined) {
-      await this.#o.store.transition(request.id, ['running'], {
-        status: 'completed',
-        finished_at: this.#o.now(),
-      })
-      return 'done'
+      const done = await this.#o.store.transition(
+        request.id,
+        ['running'],
+        { status: 'completed', finished_at: this.#o.now() },
+        this.#stillMine(request),
+      )
+      return done ? 'done' : 'skipped'
     }
     let outcomes: SourceOutcome[]
     let tenants: readonly string[]
@@ -624,6 +634,20 @@ export class PrivacyService {
       })
     }
     const now = this.#o.now()
+    // The aftermath first (idempotent): if it fails, the run is retried like a failed source,
+    // instead of a "completed" erasure leaving exports and ids behind.
+    try {
+      await this.#afterErasure(subject, tenants, now)
+    } catch (error) {
+      this.#o.logger.warn('privacy: the cleanup after an erasure failed', {
+        request: request.id,
+        ...errorFields(error),
+      })
+      return this.#retryOrFail(request, 'erasure.failed', {
+        sources: outcomes,
+        error: 'cleanup_failed',
+      })
+    }
     // Only the run that still holds the request completes it (a stale run that was taken over
     // must not write "completed" over the other run's outcome).
     const completed = await this.#o.store.transition(
@@ -637,7 +661,6 @@ export class PrivacyService {
       this.#stillMine(request),
     )
     if (!completed) return 'skipped'
-    await this.#afterErasure(subject, tenants, now)
     await this.#audit('erasure.completed', request, 'system', undefined, { sources: outcomes })
     await this.#changed(request, 'completed')
     return 'done'

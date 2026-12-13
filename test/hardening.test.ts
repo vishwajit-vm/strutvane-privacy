@@ -187,6 +187,101 @@ describe('budgets and confirmation of exports', () => {
   })
 })
 
+describe('mixed confirmation modes', () => {
+  it('erasure by re-auth and exports by code: each kind is confirmed its own way', async () => {
+    const fx = await privacyApp({
+      settings: { exports: { confirmation: 'code' }, erasure: { confirmation: 'reauth' } },
+      before: (app) =>
+        app.container.value(PrivacyReauthToken, { recentlyAuthenticated: () => true }),
+    })
+    await seed(fx)
+    await fx.json('POST', '/api/privacy/requests', { actor: ADA, body: { kind: 'export' } })
+    const missing = await fx.json('POST', '/api/privacy/requests/1/confirm', { actor: ADA })
+    expect(missing.status).toBe(422)
+    expect(missing.body['issues']).toMatchObject([{ path: ['code'], code: 'required' }])
+    // A missing code used up no attempt.
+    expect((await fx.rows('privacy_requests'))[0]).toMatchObject({ confirm_attempts: 0 })
+    expect((await confirmWithCode(fx, '1')).body['data']).toMatchObject({ status: 'ready' })
+    const erasure = await fx.json('POST', '/api/privacy/requests', {
+      actor: ADA,
+      body: { kind: 'erasure' },
+    })
+    expect(erasure.body['data']).toMatchObject({ status: 'scheduled' })
+  })
+
+  it('exports by re-auth and erasure by code', async () => {
+    const fx = await privacyApp({
+      settings: { exports: { confirmation: 'reauth' }, erasure: { confirmation: 'code' } },
+      before: (app) =>
+        app.container.value(PrivacyReauthToken, { recentlyAuthenticated: () => true }),
+    })
+    await seed(fx)
+    const exported = await fx.json('POST', '/api/privacy/requests', {
+      actor: ADA,
+      body: { kind: 'export' },
+    })
+    expect(exported.body['data']).toMatchObject({ status: 'ready' })
+    await fx.json('POST', '/api/privacy/requests', { actor: ADA, body: { kind: 'erasure' } })
+    expect((await confirmWithCode(fx, '2')).body['data']).toMatchObject({ status: 'scheduled' })
+  })
+
+  it('with re-auth exports, the download asks again', async () => {
+    let fresh = true
+    const fx = await privacyApp({
+      settings: { exports: { confirmation: 'reauth' } },
+      before: (app) =>
+        app.container.value(PrivacyReauthToken, { recentlyAuthenticated: () => fresh }),
+    })
+    await seed(fx)
+    await fx.json('POST', '/api/privacy/requests', { actor: ADA, body: { kind: 'export' } })
+    const shown = await fx.json('GET', '/api/privacy/requests/1', { actor: ADA })
+    const url = String((shown.body['data'] as { download_url: string }).download_url)
+    fresh = false
+    const refused = await fx.json('GET', url, { actor: ADA })
+    expect(refused.status).toBe(403)
+    expect(refused.body['code']).toBe('privacy_reauth_required')
+    fresh = true
+    expect((await fx.call('GET', url, { actor: ADA })).status).toBe(200)
+  })
+})
+
+describe('the cleanup after an erasure', () => {
+  it('is retried like a failed source when it fails, and never reads "completed" before it ran', async () => {
+    const fx = await privacyApp({
+      settings: { erasure: { coolingOffHours: 0 } },
+      sources: [
+        ...appSources(),
+        definePrivacySource({
+          name: 'breaks-cleanup',
+          order: 5_000,
+          collect: () => [],
+          erase: {
+            strategy: 'delete',
+            // Runs last and leaves the requests table unusable for the cleanup that follows.
+            run: async () => {
+              await runWithoutTenant('test', () =>
+                fx.connection.run(
+                  unsafeRaw('test', sql`ALTER TABLE privacy_requests RENAME COLUMN user_id TO uid`),
+                ),
+              )
+              return 0
+            },
+          },
+        }),
+      ],
+    })
+    await seed(fx)
+    await fx.json('POST', '/api/privacy/requests', { actor: ADA, body: { kind: 'erasure' } })
+    await confirmWithCode(fx, '1')
+    const [row] = await fx.rows('privacy_requests')
+    expect(row).toMatchObject({ status: 'scheduled' })
+    expect(JSON.parse(String(row?.['report']))).toMatchObject({ error: 'cleanup_failed' })
+    expect((await fx.rows('privacy_audit')).map((entry) => entry['event'])).not.toContain(
+      'erasure.completed',
+    )
+  })
+})
+
 describe('privacy tables in a tenancy app', () => {
   it('without a tenant column, every request is refused (503, logged with a code)', async () => {
     const fx = await privacyApp({ tenancy: true, migrationTenancy: false })
