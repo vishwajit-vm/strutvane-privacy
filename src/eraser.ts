@@ -71,6 +71,7 @@ export async function eraseAll(input: EraseInput): Promise<SourceOutcome[]> {
           tenantId: tenant,
           signal,
           now: input.now,
+          maxBytes: Number.MAX_SAFE_INTEGER,
         }
         // biome-ignore lint/suspicious/noConfusingVoidType: what an eraser returns (EraseRule.run).
         const work = (): Promise<number | undefined | void> =>

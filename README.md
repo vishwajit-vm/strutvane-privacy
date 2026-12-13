@@ -69,7 +69,8 @@ app.make(PrivacyRegistryToken).register(
 
 `node strut privacy:sources` lists what is registered (your inventory). A source without an erase rule is refused when it is defined.
 
-- **`scope`:** `tenant` (default) runs in the request's team; `global` (tables without a tenant column, like `users`) runs outside any team, and only for a user's own request (a team admin can never erase an account that may belong to other teams too).
+- **`scope`:** `tenant` (default) runs in the request's team; `global` (tables without a tenant column, like `users`) runs outside any team, and only for a user's own request (a team admin can never erase an account that may belong to other teams too). In a tenancy app, a `tenant` table source over a table **without** a tenant column is refused when it runs (it would reach every team's rows): give it `scope: 'global'`. A custom `definePrivacySource` with `scope: 'tenant'` must scope itself by `ctx.tenantId`.
+- **`columns`:** what is exported. Columns marked `.hidden()` / `.secret()` in the migration are always left out; a `hidden` list on your model class is not seen, so list the columns for tables that hold secrets (the installer's `account` source does).
 - **`order`:** erasure order, ascending (default 100). Put the account last, and the tables that reference it with a foreign key before it.
 - **Erasure writes are direct `DELETE`/`UPDATE` statements**, not model saves, so no model events fire: an activity log listening to `*.updated` would otherwise store the erased values as the "before" side.
 
@@ -92,7 +93,7 @@ tableSource({ name: 'notifications', table: 'notifications', match: (u) => ({ no
 
 ## 2. Exports (access and portability)
 
-A user asks with `POST /api/privacy/requests { "kind": "export" }`. A queued job asks every source about that user (and only that user), builds one JSON document, encrypts it with your app key and stores it on a private disk. When it is ready, the user is notified (the in-app bell, by default) and `GET /api/privacy/requests/{id}` answers a `download_url`:
+A user asks with `POST /api/privacy/requests { "kind": "export" }`, then confirms with the code mailed to them (`POST …/confirm { "code" }`): an export is all of a person's data, so a stolen session alone must not be enough (`exports.confirmation`: `code` by default, `reauth`, or `none`). A queued job asks every source about that user (and only that user), builds one JSON document, encrypts it with your app key and stores it on a private disk. When it is ready, the user is notified (the in-app bell, by default) and `GET /api/privacy/requests/{id}` answers a `download_url`:
 
 - valid for 10 minutes (`exports.linkMinutes`), signed for that request only;
 - for the signed-in user the data is about, and nobody else (not even the admin who asked for it);
@@ -105,7 +106,7 @@ A source that throws, times out (`exports.sourceTimeoutSeconds`) or returns some
 1. `POST /api/privacy/requests { "kind": "erasure" }`: a 10-character code is mailed to the user (`users.emailColumn` in `users.table`).
 2. `POST /api/privacy/requests/{id}/confirm { "code": "K7Q2M9XC4D" }`: wrong codes count; 5 cancel the request; codes expire after 30 minutes.
 3. The erasure is **scheduled** 72 hours later (`erasure.coolingOffHours`, `0` for at once). The user is notified and can cancel until then (`POST …/cancel`).
-4. Then every source erases, in order, each in its own transaction. If one fails, the others still run, the request reports a **partial erasure** (never "completed") and is retried; after 3 runs it is `failed` for an admin to look at. When it completes, the user's id is removed from their privacy requests (only a pseudonym stays) and their consent records are pseudonymised (the proof of consent survives without identifying them).
+4. Then every source erases, in order, each in its own transaction (once started, it can no longer be cancelled). If one fails, the others still run, the request reports a **partial erasure** (never "completed") and is retried; after 3 runs it is `failed` for an admin to look at. When it completes, the user's id is removed from their privacy requests (only a pseudonym stays) and their consent records are pseudonymised (the proof of consent survives without identifying them), and their open exports are cancelled and deleted.
 
 Instead of a mailed code, the app can confirm with its own "signed in again recently" check:
 
@@ -137,7 +138,7 @@ A grant counts only for the purpose's current `version`: change it when the word
 
 Each source may carry a retention rule (`tableSource`'s `retention: { column, days, unit: 'ms' | 'seconds' | 'date' }`, or `retention: { days, prune(cutoff) }`); `retention.sources.<name>` in `config/privacy.ts` overrides the days, `null` turns a rule off. `node strut privacy:prune` applies them, deletes expired exports, cancels unconfirmed erasures and deletes finished requests after `retention.requestsDays` (365). It is scheduled daily, and `node strut privacy:process` (due exports and erasures the queue didn't run) every 15 minutes.
 
-**With teams (tenancy):** the commands need `--tenant=<uuid>` (repeatable), because the framework can't list tenants yet; they are not scheduled for you. Schedule them per team, for example `schedule.command('privacy:prune', ['--tenant=…']).daily()`.
+**With teams (tenancy):** the per-team work needs `--tenant=<uuid>` (repeatable), because the framework can't list tenants yet. `privacy:process` is not scheduled for you, and the scheduled `privacy:prune` covers global sources only; schedule both per team, for example `schedule.command('privacy:prune', ['--tenant=…']).daily()`. The boot warns until you do. If the privacy tables were migrated before teams were switched on, they lack the tenant column and every request is refused (`503`, logged): add the column in a migration.
 
 ## 6. The admin side
 
@@ -179,6 +180,7 @@ Errors are RFC 9457 problems with stable codes (`privacy_not_found`, `privacy_re
 | `enabled` | `PRIVACY_ENABLED`, `true` | |
 | `users` | `{ type: 'user', table: 'users', emailColumn: 'email' }` | who the data subjects are |
 | `exports.disk` | `PRIVACY_EXPORT_DISK`, `local` | a private disk (a public one stops the boot) |
+| `exports.confirmation` | `code` | or `reauth`, `none` |
 | `exports.linkMinutes` / `keepHours` / `maxBytes` / `sourceTimeoutSeconds` | `10` / `72` / 25 MiB / `60` | |
 | `erasure.confirmation` | `code` | or `reauth` |
 | `erasure.codeMinutes` / `maxAttempts` / `coolingOffHours` | `30` / `5` / `PRIVACY_COOLING_OFF_HOURS`, `72` | |
@@ -193,7 +195,7 @@ Errors are RFC 9457 problems with stable codes (`privacy_not_found`, `privacy_re
 
 - **Only the subject's data:** no self-service request names a user; sources are asked about one user; the download belongs to that user.
 - **At rest:** exports are encrypted (AES-256-GCM, keys from `APP_KEY`, bound to the request id) on a private disk, under keys built from the request id and random bits only.
-- **Audit:** `privacy_audit` is a keyed hash chain without personal data (pseudonyms and counts). `node strut privacy:audit-verify` finds edited, deleted or reordered rows (exit code 3). On PostgreSQL, grant your runtime role `INSERT` but not `UPDATE`/`DELETE` on it.
+- **Audit:** `privacy_audit` is a keyed hash chain without personal data (pseudonyms and counts). `node strut privacy:audit-verify` finds edited, deleted or reordered rows (exit code 3) and prints the chain's head: keep it somewhere else and compare, because rows cut off the end leave a shorter chain that still verifies. On PostgreSQL, grant your runtime role `INSERT` but not `UPDATE`/`DELETE` on it.
 - **Pseudonyms** are HMACs under a key derived from `APP_KEY`: `app.make(PrivacyToken).privacyRef('user', '42')` gives the one for a user, so an auditor can find their records.
 - **Logs** carry error names, codes and request ids, never messages or data.
 - **Users in several teams:** bind `PrivacyTenantsToken` (`tenantsOf(user)`) so a user's own export or erasure covers all of them.

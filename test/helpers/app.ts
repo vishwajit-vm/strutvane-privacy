@@ -249,6 +249,8 @@ export interface PrivacyAppOptions {
   readonly filesystems?: Readonly<Record<string, unknown>>
   /** Fake the mailer (default `true`). */
   readonly fakeMail?: boolean
+  /** Migrate as if tenancy were this (default: `tenancy`): a mismatch is a misconfigured app. */
+  readonly migrationTenancy?: boolean
   /** More config files, by key (`queue`, `mail`…). */
   readonly config?: Readonly<Record<string, Readonly<Record<string, unknown>>>>
 }
@@ -314,7 +316,7 @@ export async function privacyApp(options: PrivacyAppOptions = {}): Promise<Priva
     ['storage', 'app', 'private'],
   ])
     mkdirSync(join(basePath, ...dir), { recursive: true })
-  const replay = await replayFor(tenancy)
+  const replay = await replayFor(options.migrationTenancy ?? tenancy)
   const connection =
     engine === 'sqlite'
       ? new Connection(sqliteDriver(':memory:'))
@@ -358,7 +360,13 @@ export async function privacyApp(options: PrivacyAppOptions = {}): Promise<Priva
       if (sources.length > 0) app.make(PrivacyRegistryToken).register(...sources)
     }
   }
-  const settings = options.settings === undefined ? DEFAULT_SETTINGS : options.settings
+  // Exports are confirmed by a code by default; most suites test the export itself, so they
+  // switch that off unless they set it (exports-confirmation tests do).
+  const given: Readonly<Record<string, unknown>> | null =
+    options.settings === undefined ? DEFAULT_SETTINGS : options.settings
+  const exportsGiven = (given?.['exports'] ?? {}) as Readonly<Record<string, unknown>>
+  const settings =
+    given === null ? null : { ...given, exports: { confirmation: 'none', ...exportsGiven } }
   const app = Application.configure({
     basePath,
     env: { APP_ENV: 'testing', APP_KEY, APP_URL: 'http://localhost' },

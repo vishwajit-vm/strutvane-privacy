@@ -126,7 +126,7 @@ export function privacyCommands(
       name: 'privacy:audit-verify',
       description: 'Check that the privacy audit chain is intact',
       details:
-        'Recomputes every row of privacy_audit in order. Exit code 3 names the first row that was changed, removed or reordered.',
+        'Recomputes every row of privacy_audit in order. Exit code 3 names the first row that was changed, removed or reordered. It prints the head (last row and hash): rows cut off the end leave a shorter chain that still verifies, so keep the head somewhere else and compare.',
       flags: TENANT_FLAG,
       examples: [
         'node strut privacy:audit-verify',
@@ -140,7 +140,9 @@ export function privacyCommands(
           results.push({ tenant: tenant ?? null, ...result })
           const where = tenant === undefined ? '' : ` (tenant ${tenant})`
           if (result.ok)
-            ctx.out.success(`The audit chain is intact${where}: ${result.rows} row(s).`)
+            ctx.out.success(
+              `The audit chain is intact${where}: ${result.rows} row(s)${result.head === null ? '' : `, head ${result.head.seq} ${result.head.hash}`}. Keep the head elsewhere: a shorter chain also verifies.`,
+            )
           else {
             broken = true
             ctx.out.warn(

@@ -120,6 +120,7 @@ for (const engine of ['sqlite', 'pglite'] as const satisfies readonly EngineName
         tenantId: undefined,
         signal: new AbortController().signal,
         now: 0,
+        maxBytes: 100_000_000,
       }
       expect(await fx.inApp(async () => notes.collect(subject, ctx))).toEqual([
         { text: 'Ada private note' },
@@ -161,6 +162,7 @@ for (const engine of ['sqlite', 'pglite'] as const satisfies readonly EngineName
         tenantId: undefined,
         signal: new AbortController().signal,
         now: 0,
+        maxBytes: 100_000_000,
       }
       const rows = (await fx.inApp(async () => notes.collect(subject, ctx))) as {
         written_ms: number
@@ -178,6 +180,7 @@ for (const engine of ['sqlite', 'pglite'] as const satisfies readonly EngineName
         tenantId: undefined,
         signal: new AbortController().signal,
         now: 0,
+        maxBytes: 100_000_000,
       }
       const run = async (source: ReturnType<typeof tableSource>) => {
         const erase = source.erase
@@ -233,6 +236,7 @@ for (const engine of ['sqlite', 'pglite'] as const satisfies readonly EngineName
         tenantId: undefined,
         signal: new AbortController().signal,
         now: 0,
+        maxBytes: 100_000_000,
       }
       const source = tableSource({
         name: 'x',
@@ -328,6 +332,7 @@ describe('tableSource with tenancy', () => {
       tenantId: undefined,
       signal: new AbortController().signal,
       now: 0,
+      maxBytes: 100_000_000,
     }
     await expect(fx.inApp(async () => wrong.collect(subject, ctx))).rejects.toThrow(
       /scope must be 'tenant'/,

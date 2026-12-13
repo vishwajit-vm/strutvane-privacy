@@ -122,11 +122,18 @@ export function tableSource(options: TableSourceOptions): PrivacySource {
     )
   const scope = options.scope ?? 'tenant'
   let model: RowModel | undefined
-  const modelOf = (): RowModel => {
+  const modelOf = (tenant: string | undefined): RowModel => {
     model ??= rowModel(table)
+    const column = tenantColumnOf(model)
     // A global source runs outside any tenant: on a tenant table it would see nothing (or fail).
-    if (scope === 'global' && tenantColumnOf(model) !== undefined)
+    if (scope === 'global' && column !== undefined)
       throw new TypeError(`${where}: ${table} has a tenant column, so its scope must be 'tenant'.`)
+    // A tenant source running in a tenant over a table without a tenant column would reach
+    // every tenant's rows (a team admin erasing a global profile): refused, fail closed.
+    if (scope === 'tenant' && tenant !== undefined && column === undefined)
+      throw new TypeError(
+        `${where}: ${table} has no tenant column, so it holds data of every tenant: give the source scope: 'global'.`,
+      )
     return model
   }
   const conditions = (subject: PrivacySubject): Readonly<Record<string, string | number>> =>
@@ -140,9 +147,10 @@ export function tableSource(options: TableSourceOptions): PrivacySource {
     scope,
     ...(options.order === undefined ? {} : { order: options.order }),
     async collect(subject, ctx) {
-      const target = modelOf()
+      const target = modelOf(currentTenant())
       const match = conditions(subject)
       const out: PlainData[] = []
+      let budget = ctx.maxBytes
       let after: unknown
       for (;;) {
         ctx.signal.throwIfAborted()
@@ -155,7 +163,11 @@ export function tableSource(options: TableSourceOptions): PrivacySource {
             throw new ExportTooLargeError(
               `${table} holds more than ${maxRows} rows for one subject`,
             )
-          out.push(project(row, columns))
+          const item = project(row, columns)
+          // Measured row by row: a huge table fails early instead of filling the worker's memory.
+          budget -= Buffer.byteLength(JSON.stringify(item), 'utf8') + 1
+          if (budget < 0) throw new ExportTooLargeError(`${table} is larger than the export may be`)
+          out.push(item)
         }
         if (rows.length < PAGE) return out
         after = rows.at(-1)?.[key]
@@ -167,11 +179,9 @@ export function tableSource(options: TableSourceOptions): PrivacySource {
         : {
             strategy: erase.strategy,
             async run(subject) {
-              const target = modelOf()
-              const tenant = tenantCondition(
-                target,
-                scope === 'global' ? undefined : currentTenant(),
-              )
+              const active = scope === 'global' ? undefined : currentTenant()
+              const target = modelOf(active)
+              const tenant = tenantCondition(target, active)
               const match = conditions(subject)
               const filter = sql.join(
                 Object.entries(match).map(([column, value]) => sql`${sql.id(column)} = ${value}`),
@@ -245,7 +255,7 @@ function eraseStatement(
 function retentionRule(
   retention: TableRetention,
   where: string,
-  modelOf: () => RowModel,
+  modelOf: (tenant: string | undefined) => RowModel,
   scope: 'tenant' | 'global',
   name: string,
 ): RetentionRule {
@@ -256,8 +266,9 @@ function retentionRule(
   return {
     days: retention.days,
     async prune(cutoff, ctx) {
-      const target = modelOf()
-      const tenant = tenantCondition(target, scope === 'global' ? undefined : ctx.tenantId)
+      const active = scope === 'global' ? undefined : ctx.tenantId
+      const target = modelOf(active)
+      const tenant = tenantCondition(target, active)
       const bound =
         unit === 'ms' ? cutoff : unit === 'seconds' ? Math.floor(cutoff / 1000) : new Date(cutoff)
       const result = await runStatement(

@@ -1,5 +1,6 @@
 /**
- * Confirming an erasure (RFC §5): proof that the person asking is who the session says.
+ * Confirming an export or an erasure (RFC §4, §5): proof that the person asking is who the
+ * session says.
  *
  * - **`code` mode (default):** a 10-character code (50 random bits, Crockford base 32, so it is
  *   easy to type and has no look-alike letters) is mailed to the acting user; only its SHA-256 is
@@ -10,7 +11,7 @@
  *
  * @module
  */
-import { createHash, randomInt, timingSafeEqual } from 'node:crypto'
+import { createHmac, randomInt, timingSafeEqual } from 'node:crypto'
 import {
   type HttpContext,
   Mailable,
@@ -60,14 +61,15 @@ export function newCode(): string {
 }
 
 /**
- * The stored form of a code: SHA-256 (hex) of its normalised form, bound to the request id so a
- * code for one request can't confirm another.
+ * The stored form of a code: HMAC-SHA256 (hex) of its normalised form under `key` (derived from
+ * `APP_KEY`, so someone who can read the table still can't try codes offline), bound to the
+ * request id so a code for one request can't confirm another.
  *
  * @example
- * codeHash('5', 'k7q2-m9xc4d') === codeHash('5', 'K7Q2M9XC4D') // true
+ * codeHash(key, '5', 'k7q2-m9xc4d') === codeHash(key, '5', 'K7Q2M9XC4D') // true
  */
-export function codeHash(requestId: string, code: string): string {
-  return createHash('sha256')
+export function codeHash(key: Buffer, requestId: string, code: string): string {
+  return createHmac('sha256', key)
     .update(`privacy-confirm:${requestId}:${normaliseCode(code)}`)
     .digest('hex')
 }
@@ -76,11 +78,11 @@ export function codeHash(requestId: string, code: string): string {
  * Does `code` match the stored hash? Constant-time; a malformed code never matches.
  *
  * @example
- * codeMatches('5', input, stored)
+ * codeMatches(key, '5', input, stored)
  */
-export function codeMatches(requestId: string, code: string, stored: string): boolean {
+export function codeMatches(key: Buffer, requestId: string, code: string, stored: string): boolean {
   if (!isCodeShaped(code)) return false
-  const given = Buffer.from(codeHash(requestId, code), 'utf8')
+  const given = Buffer.from(codeHash(key, requestId, code), 'utf8')
   const expected = Buffer.from(stored, 'utf8')
   return given.length === expected.length && timingSafeEqual(given, expected)
 }
@@ -107,6 +109,7 @@ function normaliseCode(value: string): string {
 
 /**
  * The confirmation mail: the code and its expiry, nothing about the data.
+ * `kind` picks the wording (`export` or `erasure`).
  *
  * @example
  * await mailer.to({ address: 'ada@example.com' }).send(new ErasureCodeMail('K7Q2M9XC4D', 30, 'your account', catalog))
@@ -115,13 +118,21 @@ export class ErasureCodeMail extends Mailable {
   readonly #code: string
   readonly #minutes: number
   readonly #who: string
+  readonly #kind: 'export' | 'erasure'
   readonly #catalog: MessageCatalog
 
-  constructor(code: string, minutes: number, who: string, catalog: MessageCatalog) {
+  constructor(
+    code: string,
+    minutes: number,
+    who: string,
+    catalog: MessageCatalog,
+    kind: 'export' | 'erasure' = 'erasure',
+  ) {
     super()
     this.#code = code
     this.#minutes = minutes
     this.#who = who
+    this.#kind = kind
     this.#catalog = catalog
   }
 
@@ -131,14 +142,20 @@ export class ErasureCodeMail extends Mailable {
   }
 
   override envelope(): MailEnvelope {
-    return { subject: formatMessage('privacy.mail.confirm.subject', {}, this.#catalog) }
+    return {
+      subject: formatMessage(`privacy.mail.confirm.subject_${this.#kind}`, {}, this.#catalog),
+    }
   }
 
   override content(): MailContent {
     const lines = [
-      formatMessage('privacy.mail.confirm.intro', { who: this.#who }, this.#catalog),
+      formatMessage(`privacy.mail.confirm.intro_${this.#kind}`, { who: this.#who }, this.#catalog),
       formatMessage('privacy.mail.confirm.code', { code: this.#code }, this.#catalog),
-      formatMessage('privacy.mail.confirm.expiry', { minutes: this.#minutes }, this.#catalog),
+      formatMessage(
+        `privacy.mail.confirm.expiry_${this.#kind}`,
+        { minutes: this.#minutes },
+        this.#catalog,
+      ),
     ]
     return { text: lines.join('\n\n') }
   }

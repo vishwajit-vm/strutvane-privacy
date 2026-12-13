@@ -19,6 +19,7 @@ import {
   numberValue,
   type RowModel,
   type RowQuery,
+  requireTenantColumn,
   rowModel,
   runStatement,
   tenantCondition,
@@ -212,6 +213,8 @@ export interface ConsentRecord {
  */
 export interface PrivacyStoreOptions {
   readonly tenant?: () => string | undefined
+  /** Tenancy is on: the tables must carry the tenant column (checked on first use). */
+  readonly tenancy?: boolean
 }
 
 /**
@@ -225,18 +228,20 @@ export class PrivacyStore {
   #requests: RowModel | undefined
   #consents: RowModel | undefined
   readonly #tenant: () => string | undefined
+  readonly #tenancy: boolean
 
   constructor(options: PrivacyStoreOptions = {}) {
     this.#tenant = options.tenant ?? (() => currentTenant())
+    this.#tenancy = options.tenancy ?? false
   }
 
   get #requestModel(): RowModel {
-    this.#requests ??= rowModel(REQUESTS_TABLE)
+    this.#requests ??= requireTenantColumn(rowModel(REQUESTS_TABLE), this.#tenancy)
     return this.#requests
   }
 
   get #consentModel(): RowModel {
-    this.#consents ??= rowModel(CONSENTS_TABLE)
+    this.#consents ??= requireTenantColumn(rowModel(CONSENTS_TABLE), this.#tenancy)
     return this.#consents
   }
 
@@ -306,6 +311,50 @@ export class PrivacyStore {
       .orderBy('id', 'desc')
       .first()
     return row === undefined ? undefined : toRequest(row)
+  }
+
+  /**
+   * A user's open requests of `kind` (or every kind), oldest first.
+   *
+   * @example
+   * await store.openList('user', '7', 'export')
+   */
+  async openList(userType: string, userId: string, kind?: RequestKind): Promise<StoredRequest[]> {
+    let query = this.#requestModel
+      .query()
+      .where('user_type', userType)
+      .where('user_id', userId)
+      .whereIn('status', OPEN_STATUSES)
+    if (kind !== undefined) query = query.where('kind', kind)
+    const rows = await query.orderBy('id', 'asc').limit(100).get()
+    return rows.map(toRequest)
+  }
+
+  /**
+   * Count one wrong confirmation code, atomically (`confirm_attempts + 1`, so parallel wrong
+   * guesses each count), and cancel the request once `max` is reached. `true` when this call
+   * cancelled it.
+   *
+   * @example
+   * await store.countWrongCode('6', 5, Date.now())
+   */
+  async countWrongCode(id: string, max: number, now: number): Promise<boolean> {
+    const model = this.#requestModel
+    const tenant = tenantCondition(model, this.#tenant())
+    const key = sql`${tenant.where}${sql.id('id')} = ${Number(id)} AND ${sql.id('status')} = ${'awaiting_confirmation'}`
+    await runStatement(
+      model,
+      'privacy: count a wrong confirmation code',
+      sql`UPDATE ${sql.id(REQUESTS_TABLE)} SET ${sql.id('confirm_attempts')} = ${sql.id('confirm_attempts')} + 1 WHERE ${key}`,
+      tenant.options,
+    )
+    const cancelled = await runStatement(
+      model,
+      'privacy: cancel after too many wrong codes',
+      sql`UPDATE ${sql.id(REQUESTS_TABLE)} SET ${sql.id('status')} = ${'cancelled'}, ${sql.id('confirm_hash')} = ${null}, ${sql.id('finished_at')} = ${now} WHERE ${key} AND ${sql.id('confirm_attempts')} >= ${max}`,
+      tenant.options,
+    )
+    return cancelled.rowsAffected === 1
   }
 
   /**

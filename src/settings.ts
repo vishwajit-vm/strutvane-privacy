@@ -49,7 +49,7 @@ export interface UserSettings {
  * Exports (RFC §4).
  *
  * @example
- * const exports: ExportSettings = { disk: 'local', linkMinutes: 10, keepHours: 72, maxBytes: 26_214_400, sourceTimeoutSeconds: 60 }
+ * const exports: ExportSettings = { disk: 'local', linkMinutes: 10, keepHours: 72, maxBytes: 26_214_400, sourceTimeoutSeconds: 60, confirmation: 'code' }
  */
 export interface ExportSettings {
   /** The private disk exports are written to (default `local`; a public disk stops the boot). */
@@ -62,6 +62,12 @@ export interface ExportSettings {
   readonly maxBytes: number
   /** The longest one source may take, in seconds (default 60, at most 600). */
   readonly sourceTimeoutSeconds: number
+  /**
+   * How an export request is confirmed before anything is built (default `code`, a mailed code;
+   * `reauth`, the app's re-authentication check; `none`). An export is the whole of a person's
+   * data: a hijacked session must not be enough to take it.
+   */
+  readonly confirmation: ConfirmationMode | 'none'
 }
 
 /**
@@ -161,6 +167,7 @@ const EXPORT_KEYS: ReadonlySet<string> = new Set([
   'keepHours',
   'maxBytes',
   'sourceTimeoutSeconds',
+  'confirmation',
 ])
 const ERASURE_KEYS: ReadonlySet<string> = new Set([
   'confirmation',
@@ -243,7 +250,17 @@ function exportSettings(value: unknown): ExportSettings {
       1,
       600,
     ),
+    confirmation: exportConfirmation(input['confirmation']),
   })
+}
+
+function exportConfirmation(value: unknown): ConfirmationMode | 'none' {
+  const confirmation = value ?? 'code'
+  if (confirmation === 'none') return 'none'
+  const mode = CONFIRMATION_MODES.find((candidate) => candidate === confirmation)
+  if (mode === undefined)
+    fail(`exports.confirmation must be one of ${CONFIRMATION_MODES.join(', ')}, none`)
+  return mode
 }
 
 function erasure(value: unknown): ErasureSettings {

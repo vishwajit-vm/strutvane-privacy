@@ -61,7 +61,8 @@ describe('the audit chain', () => {
     expect(Object.keys(rows[0] ?? {})).not.toContain('user_id')
     const ref = fx.service().privacyRef('user', '1')
     expect(rows.every((row) => row['subject_ref'] === ref)).toBe(true)
-    expect(await fx.inApp(() => fx.service().verifyAudit())).toEqual({ ok: true, rows: 5 })
+    const verified = await fx.inApp(() => fx.service().verifyAudit())
+    expect(verified).toEqual({ ok: true, rows: 5, head: { seq: 5, hash: rows[4]?.['hash'] } })
     const result = await verifyCommand(fx).run({ flags: {}, out })
     expect(result.exitCode).toBeUndefined()
   })
@@ -143,7 +144,7 @@ describe('the audit chain', () => {
     expect((await fx.rows('privacy_audit')).map((row) => Number(row['seq']))).toEqual([
       1, 2, 3, 4, 5, 6,
     ])
-    expect(await fx.inApp(() => chain.verify())).toEqual({ ok: true, rows: 6 })
+    expect(await fx.inApp(() => chain.verify())).toMatchObject({ ok: true, rows: 6 })
     expect((await fx.inApp(() => chain.about([refs.of('user', '0')]))).length).toBe(1)
   })
 })

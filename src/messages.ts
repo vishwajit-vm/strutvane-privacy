@@ -49,14 +49,19 @@ export const PRIVACY_MESSAGES_EN: MessageCatalog = Object.freeze({
   'privacy.issue.invalid_kind': '{attribute} must be one of: {allowed}.',
   'privacy.issue.invalid_user': '{attribute} must be a user id.',
   'privacy.issue.invalid_code': '{attribute} must be the code from the confirmation email.',
-  'privacy.mail.confirm.subject': 'Confirm the erasure of personal data',
-  'privacy.mail.confirm.intro':
+  'privacy.mail.confirm.subject_erasure': 'Confirm the erasure of personal data',
+  'privacy.mail.confirm.subject_export': 'Confirm your personal data export',
+  'privacy.mail.confirm.intro_erasure':
     'Someone (hopefully you) asked to erase personal data held about {who} in this app.',
+  'privacy.mail.confirm.intro_export':
+    'Someone (hopefully you) asked for a copy of the personal data held about {who} in this app.',
   'privacy.mail.confirm.who_self': 'your account',
   'privacy.mail.confirm.who_admin': 'user {id} (an administrator asked)',
   'privacy.mail.confirm.code': 'Your confirmation code: {code}',
-  'privacy.mail.confirm.expiry':
+  'privacy.mail.confirm.expiry_erasure':
     'It expires in {minutes} minutes. If you did not ask for this, ignore this email: nothing is erased without the code.',
+  'privacy.mail.confirm.expiry_export':
+    'It expires in {minutes} minutes. If you did not ask for this, ignore this email and change your password: nothing is exported without the code.',
 })
 
 /**

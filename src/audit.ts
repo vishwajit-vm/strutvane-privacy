@@ -7,12 +7,22 @@
  * can't fork it: the loser retries with the next number), `prev_hash`, and
  * `hash = HMAC-SHA256(k, canonical row ‖ prev_hash)` with `k` derived from `APP_KEY` (its public
  * id is stored, so `key:rotate` keeps old rows verifiable). Editing, deleting or reordering a row
- * breaks the chain, and rewriting it needs the key, not just database access.
+ * breaks the chain, and rewriting it needs the key, not just database access. Cutting rows off
+ * the end leaves a shorter valid chain: `verify()` returns the head so it can be recorded
+ * elsewhere and compared (`privacy:audit-verify` prints it).
  *
  * @module
  */
 import { UniqueViolationError } from '@strutvane/framework/database'
-import { jsonValue, type ModelRow, numberValue, type RowModel, rowModel, textValue } from './orm.ts'
+import {
+  jsonValue,
+  type ModelRow,
+  numberValue,
+  type RowModel,
+  requireTenantColumn,
+  rowModel,
+  textValue,
+} from './orm.ts'
 import type { Pseudonyms } from './refs.ts'
 
 /** The audit table. */
@@ -69,7 +79,16 @@ export interface AuditEntry {
  * const result: AuditVerification = { ok: false, rows: 12, brokenAt: 7, reason: 'hash' }
  */
 export type AuditVerification =
-  | { readonly ok: true; readonly rows: number }
+  | {
+      readonly ok: true
+      readonly rows: number
+      /**
+       * The chain's last row (`null` when empty). Deleting rows from the end, or all of them,
+       * leaves a shorter chain that still verifies: record the head somewhere else (a ticket, a
+       * log shipped off the server) and compare, to notice that.
+       */
+      readonly head: { readonly seq: number; readonly hash: string } | null
+    }
   | {
       readonly ok: false
       readonly rows: number
@@ -92,13 +111,16 @@ export class AuditChain {
   readonly #now: () => number
   #model: RowModel | undefined
 
-  constructor(refs: Pseudonyms, now: () => number) {
+  readonly #tenancy: boolean
+
+  constructor(refs: Pseudonyms, now: () => number, tenancy = false) {
     this.#refs = refs
     this.#now = now
+    this.#tenancy = tenancy
   }
 
   get #table(): RowModel {
-    this.#model ??= rowModel(AUDIT_TABLE)
+    this.#model ??= requireTenantColumn(rowModel(AUDIT_TABLE), this.#tenancy)
     return this.#model
   }
 
@@ -167,7 +189,8 @@ export class AuditChain {
         expected += 1
         rows += 1
       }
-      if (page.length < PAGE) return { ok: true, rows }
+      if (page.length < PAGE)
+        return { ok: true, rows, head: rows === 0 ? null : { seq: expected - 1, hash: prev } }
     }
   }
 

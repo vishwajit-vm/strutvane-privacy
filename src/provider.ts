@@ -14,13 +14,17 @@
  *   `boot()`) and `PrivacyToken`.
  * - **Domain events:** emits `privacy.request.changed` and `privacy.consent.changed`.
  * - **Commands and schedule:** `privacy:sources`, `privacy:process` (every 15 minutes),
- *   `privacy:prune` (daily), `privacy:audit-verify`. With tenancy on, the two are not scheduled
- *   (they need `--tenant`): the boot logs how to schedule them per tenant.
+ *   `privacy:prune` (daily), `privacy:audit-verify`. With tenancy on, `privacy:process` is not
+ *   scheduled and the scheduled prune covers the global sources only (per-team work needs
+ *   `--tenant`): the boot warns with how to schedule them per tenant.
  *
  * Failure scenarios:
  * - **Invalid `config/privacy.ts`:** the boot fails naming the setting.
  * - **`exports.disk` unknown or public:** the boot fails (exports are never served by URL).
- * - **`erasure.confirmation: 'reauth'` without `PrivacyReauthToken`:** the boot fails.
+ * - **`confirmation: 'reauth'` (exports or erasure) without `PrivacyReauthToken`:** the boot
+ *   fails.
+ * - **Tenancy on and the privacy tables without a tenant column:** every request answers `503`,
+ *   logged with `privacy_tables_not_tenant_scoped` (one team must never see another's requests).
  * - **`enabled: false`:** no route, no job, no service (the registry still exists, so other
  *   providers that register sources keep working).
  * - **No queue** (or it can't take a job): requests stay due and `privacy:process` runs them.
@@ -42,6 +46,7 @@ import {
   StorageManagerToken,
   UrlSignerToken,
 } from '@strutvane/framework'
+import type { Logger } from '@strutvane/framework/contracts'
 import { ClockToken, EventBusToken, LoggerToken } from '@strutvane/framework/core'
 import { currentTenant } from '@strutvane/framework/database'
 import { defineJob, QueueManagerToken } from '@strutvane/framework/queue'
@@ -49,7 +54,7 @@ import { AuditChain } from './audit.ts'
 import { builtinSources } from './builtins.ts'
 import { privacyCommands } from './commands.ts'
 import { PrivacyReauthToken } from './confirm.ts'
-import { configError } from './errors.ts'
+import { configError, errorFields as errorFieldsOf } from './errors.ts'
 import { ExportFiles } from './files.ts'
 import { createHandlers, type PrivacyHandlers } from './http/handlers.ts'
 import { createLimiter } from './limiter.ts'
@@ -149,13 +154,14 @@ export class PrivacyServiceProvider extends ServiceProvider {
       (work) => app.run(work),
     ))
       app.addCommand(command)
-    // In a tenancy app the commands need --tenant (0.4.2 can't list tenants, RFC §11 gap 6):
-    // the app schedules them per tenant itself; a schedule without one would only fail.
-    if (!tenancyOn(app))
-      app.addSchedule((schedule) => {
-        schedule.command('privacy:process').everyFifteenMinutes()
-        schedule.command('privacy:prune').daily()
-      })
+    // In a tenancy app the per-team work needs --tenant (0.4.2 can't list tenants, RFC §11 gap
+    // 6), so the app schedules it per tenant (the boot says how); the scheduled prune then covers
+    // the global sources only.
+    const tenancy = tenancyOn(app)
+    app.addSchedule((schedule) => {
+      if (!tenancy) schedule.command('privacy:process').everyFifteenMinutes()
+      schedule.command('privacy:prune').daily()
+    })
   }
 
   override boot(app: Application): void {
@@ -163,19 +169,29 @@ export class PrivacyServiceProvider extends ServiceProvider {
     if (!settings.enabled) return
     const container = app.container
     checkDisk(app, settings)
-    if (settings.erasure.confirmation === 'reauth' && !container.has(PrivacyReauthToken))
+    const reauth =
+      settings.erasure.confirmation === 'reauth' || settings.exports.confirmation === 'reauth'
+    if (reauth && !container.has(PrivacyReauthToken))
       throw configError(
-        "erasure.confirmation is 'reauth', but nothing is bound to PrivacyReauthToken: bind your re-authentication check in a provider's register(), or use confirmation: 'code'",
+        "confirmation is 'reauth', but nothing is bound to PrivacyReauthToken: bind your re-authentication check in a provider's register(), or use confirmation: 'code'",
       )
     const logger = container.make(LoggerToken).child({ module: 'privacy' })
-    if (tenancyOn(app))
-      logger.info('privacy: schedule privacy:process and privacy:prune per tenant', {
+    const tenancy = tenancyOn(app)
+    if (tenancy) {
+      // Unscheduled, expired exports and finished requests are never pruned: say so loudly.
+      logger.warn('privacy: schedule privacy:process and privacy:prune per tenant', {
         hint: "Tenancy is on, so they need --tenant=<uuid>: add schedule.command('privacy:process', ['--tenant=<uuid>']).everyFifteenMinutes() (and privacy:prune daily) for your tenants.",
       })
+      if (!container.has(PrivacyTenantsToken))
+        logger.warn('privacy: a user erasure reaches only the team it was asked in', {
+          hint: "Bind PrivacyTenantsToken (tenantsOf(user)) so a user's own export or erasure covers every team they belong to.",
+        })
+    }
+    warnIfLogMailer(app, settings, logger)
     const clock = container.make(ClockToken)
     const now = (): number => clock.now()
     const refs = createPseudonyms(container.make(KeyringToken))
-    const store = new PrivacyStore({ tenant: () => currentTenant() })
+    const store = new PrivacyStore({ tenant: () => currentTenant(), tenancy })
     const registry = container.make(PrivacyRegistryToken)
     registry.register(...builtinSources(store))
     const exportJob = defineJob<{ readonly id: string }>({
@@ -212,7 +228,7 @@ export class PrivacyServiceProvider extends ServiceProvider {
     const service = new PrivacyService({
       settings,
       store,
-      audit: new AuditChain(refs, now),
+      audit: new AuditChain(refs, now, tenancy),
       refs,
       registry,
       files: new ExportFiles({
@@ -241,6 +257,7 @@ export class PrivacyServiceProvider extends ServiceProvider {
       jobs,
       now,
       logger,
+      tenancy,
     })
     container.value(PrivacyToken, service)
   }
@@ -275,9 +292,34 @@ function checkDisk(app: Application, settings: PrivacySettings): void {
     typeof disks === 'object' && disks !== null && Object.hasOwn(disks, disk)
       ? (disks as Readonly<Record<string, unknown>>)[disk]
       : undefined
-  const visibility = (entry as { readonly visibility?: unknown } | undefined)?.visibility
-  if (visibility === 'public' || disk === 'public')
+  const settingsOf = entry as { readonly visibility?: unknown; readonly url?: unknown } | undefined
+  // A disk with a URL is served (by the app, a web server or a CDN): never for exports.
+  if (settingsOf?.visibility === 'public' || settingsOf?.url !== undefined || disk === 'public')
     throw configError(
-      `exports.disk "${disk}" is a public disk: use a private one (the default local disk is private)`,
+      `exports.disk "${disk}" is a public disk (public visibility or a url): use a private one (the default local disk is private)`,
     )
+}
+
+/**
+ * A code sent through the `log` mailer lands in the log files, where anyone who reads logs can
+ * confirm an erasure: warned outside development.
+ */
+function warnIfLogMailer(app: Application, settings: PrivacySettings, logger: Logger): void {
+  const usesCode =
+    settings.erasure.confirmation === 'code' || settings.exports.confirmation === 'code'
+  if (!usesCode || !app.container.has(MailManagerToken)) return
+  const repository = app.configRepository
+  const appConfig: unknown = repository.has('app') ? repository.get('app') : undefined
+  const env = (appConfig as { readonly env?: unknown } | undefined)?.env
+  if (typeof env === 'string' && ['local', 'development', 'testing', 'test'].includes(env)) return
+  try {
+    const manager = app.make(MailManagerToken)
+    const mailer = manager.mailer(settings.erasure.mailer)
+    if (mailer.transportName === 'log')
+      logger.warn('privacy: confirmation codes are mailed through the log mailer', {
+        hint: 'Codes would be written to the logs: configure a real mailer (MAIL_MAILER) or set erasure.mailer.',
+      })
+  } catch (error) {
+    logger.warn('privacy: the mailer for confirmation codes is not usable', errorFieldsOf(error))
+  }
 }

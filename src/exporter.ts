@@ -18,6 +18,7 @@ import { errorFields } from './errors.ts'
 import { byteLength, toPlainData } from './json.ts'
 import type { PrivacySource, PrivacySubject, SourceContext } from './source.ts'
 import type { SourceOutcome } from './store.ts'
+import { ExportTooLargeError } from './table-source.ts'
 
 /** The export document's format tag. */
 export const EXPORT_FORMAT = 'strutvane.privacy.export/1'
@@ -95,6 +96,12 @@ export async function buildExport(
   }
   for (const source of input.sources) {
     if (source.scope === 'global' && !input.includeGlobal) {
+      // Said in the document too: a copy that silently lacks a section reads as complete.
+      add(source.name, {
+        description: source.description,
+        scope: source.scope,
+        skipped: 'not_in_scope',
+      })
       outcomes.push({ name: source.name, status: 'skipped' })
       continue
     }
@@ -102,12 +109,18 @@ export async function buildExport(
     let data: unknown
     try {
       if (source.scope === 'global' || input.tenants.length === 0)
-        data = await collectOne(source, input, undefined)
-      else if (input.tenants.length === 1) data = await collectOne(source, input, input.tenants[0])
+        data = await collectOne(source, input, undefined, input.maxBytes - size)
+      else if (input.tenants.length === 1)
+        data = await collectOne(source, input, input.tenants[0], input.maxBytes - size)
       else {
         const byTenant = Object.create(null) as Record<string, unknown>
-        for (const tenant of input.tenants)
-          byTenant[tenant] = await collectOne(source, input, tenant)
+        let used = 0
+        for (const tenant of input.tenants) {
+          const part = await collectOne(source, input, tenant, input.maxBytes - size - used)
+          used += byteLength(JSON.stringify(part))
+          if (size + used > input.maxBytes) throw new ExportTooLargeError(source.name)
+          byTenant[tenant] = part
+        }
         data = { by_tenant: byTenant }
       }
     } catch (error) {
@@ -130,6 +143,7 @@ async function collectOne(
   source: PrivacySource,
   input: ExportInput,
   tenant: string | undefined,
+  maxBytes: number,
 ): Promise<unknown> {
   const controller = new AbortController()
   const signal =
@@ -142,6 +156,7 @@ async function collectOne(
     tenantId: tenant,
     signal,
     now: input.now,
+    maxBytes: Math.max(0, maxBytes),
   }
   const work = async (): Promise<unknown> => toPlainData(await source.collect(input.subject, ctx))
   const scoped = (): Promise<unknown> =>

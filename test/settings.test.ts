@@ -115,25 +115,29 @@ describe('resolveSettings', () => {
   })
 })
 
+const KEY = Buffer.alloc(32, 7)
+
 describe('confirmation codes', () => {
   it('are 10 Crockford characters, hashed per request, compared after normalising', () => {
     const code = newCode()
     expect(code).toMatch(new RegExp(`^[0-9A-HJKMNP-TV-Z]{${CODE_LENGTH}}$`))
-    const stored = codeHash('5', code)
+    const stored = codeHash(KEY, '5', code)
     expect(stored).toMatch(/^[0-9a-f]{64}$/)
-    expect(codeMatches('5', code.toLowerCase(), stored)).toBe(true)
-    expect(codeMatches('6', code, stored)).toBe(false)
-    expect(codeMatches('5', 'x', stored)).toBe(false)
+    expect(codeMatches(KEY, '5', code.toLowerCase(), stored)).toBe(true)
+    expect(codeMatches(KEY, '6', code, stored)).toBe(false)
+    expect(codeMatches(KEY, '5', 'x', stored)).toBe(false)
     expect(isCodeShaped('O1IL-0000-00')).toBe(true)
-    expect(codeHash('5', 'O1IL000000')).toBe(codeHash('5', '0111000000'))
+    expect(codeHash(KEY, '5', 'O1IL000000')).toBe(codeHash(KEY, '5', '0111000000'))
     expect(new Set(Array.from({ length: 50 }, newCode)).size).toBe(50)
+    // Keyed: without the app key, the stored hash can't be tried offline.
+    expect(codeHash(Buffer.alloc(32, 8), '5', code)).not.toBe(stored)
   })
 
   it('never match a random guess (fuzzed)', () => {
-    const stored = codeHash('5', newCode())
+    const stored = codeHash(KEY, '5', newCode())
     fc.assert(
       fc.property(fc.string({ maxLength: 80 }), (guess) => {
-        expect(typeof codeMatches('5', guess, stored)).toBe('boolean')
+        expect(typeof codeMatches(KEY, '5', guess, stored)).toBe('boolean')
       }),
       { numRuns: 500 },
     )

@@ -38,7 +38,7 @@ export interface PrivacySubject {
  * What a source is told while it works.
  *
  * @example
- * const ctx: SourceContext = { requestId: '5', kind: 'export', tenantId: undefined, signal: AbortSignal.timeout(1000), now: Date.now() }
+ * const ctx: SourceContext = { requestId: '5', kind: 'export', tenantId: undefined, signal: AbortSignal.timeout(1000), now: Date.now(), maxBytes: 1_048_576 }
  */
 export interface SourceContext {
   /** The privacy request this work belongs to. */
@@ -50,6 +50,11 @@ export interface SourceContext {
   readonly signal: AbortSignal
   /** The current time (epoch ms, from the app's clock). */
   readonly now: number
+  /**
+   * For exports: the bytes the export may still grow by. A source that builds large answers
+   * should stop (throw) once it would pass this, instead of building it all first.
+   */
+  readonly maxBytes: number
 }
 
 /**

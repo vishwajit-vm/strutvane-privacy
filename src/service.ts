@@ -21,7 +21,7 @@ import {
   type UrlSigner,
 } from '@strutvane/framework'
 import type { Logger } from '@strutvane/framework/contracts'
-import { currentTenant, sql } from '@strutvane/framework/database'
+import { currentTenant, runWithTenant, sql } from '@strutvane/framework/database'
 import type { AuditChain, AuditEntry } from './audit.ts'
 import { codeHash, codeMatches, ErasureCodeMail, newCode, type PrivacyReauth } from './confirm.ts'
 import { eraseAll } from './eraser.ts'
@@ -52,7 +52,7 @@ export const MAX_RUNS: number = 3
 /** A `running` request whose worker went quiet this long ago may be taken over. */
 export const STALE_MS: number = 30 * 60_000
 
-const ID = /^[1-9][0-9]{0,18}$/
+const ID = /^[1-9][0-9]{0,14}$/
 const ACTOR_ID = /^[A-Za-z0-9_.:@-]{1,128}$/
 const HOUR = 3_600_000
 
@@ -141,6 +141,8 @@ export interface PrivacyServiceOptions {
   readonly jobs: PrivacyJobs
   readonly now: () => number
   readonly logger: Logger
+  /** Tenancy is on (the package's tables are per tenant). */
+  readonly tenancy?: boolean
 }
 
 /**
@@ -232,13 +234,16 @@ export class PrivacyService {
   }
 
   /**
-   * Confirm an erasure the actor asked for (a code, or the app's re-authentication check).
+   * Confirm a request the actor asked for (a code, or the app's re-authentication check): an
+   * export is then built, an erasure scheduled.
    *
    * @example
    * await service.confirm(ctx, '6', 'K7Q2M9XC4D', false)
    */
   async confirm(ctx: HttpContext, id: string, code: unknown, admin: boolean): Promise<RequestView> {
     const me = admin ? this.#actor(ctx.user) : this.#subjectActor(ctx.user)
+    // Admin side: the policy first, so a non-admin learns nothing about which ids exist.
+    if (admin) await this.#mayView(ctx.user)
     const request = admin ? await this.#adminRequest(id) : await this.#mine(me, id)
     // Only the person who asked confirms: the code went to them.
     const asked =
@@ -251,12 +256,14 @@ export class PrivacyService {
     if (request.status !== 'awaiting_confirmation')
       throw new PrivacyProblem('privacy_invalid_state', { params: { action: 'confirmed' } })
     const now = this.#o.now()
-    if (this.#o.settings.erasure.confirmation === 'reauth') {
+    if (this.#confirmation(request.kind) === 'reauth') {
       if (!(await this.#reauthenticated(ctx))) throw new PrivacyProblem('privacy_reauth_required')
     } else {
       await this.#checkCode(request, code, now, me)
     }
-    return this.#schedule(request, now, me)
+    return request.kind === 'export'
+      ? this.#startExport(request, now, me)
+      : this.#schedule(request, now, me)
   }
 
   /**
@@ -267,6 +274,7 @@ export class PrivacyService {
    */
   async cancel(user: AuthUser | null, id: string, admin: boolean): Promise<RequestView> {
     const me = admin ? this.#actor(user) : this.#subjectActor(user)
+    if (admin) await this.#mayView(user)
     const request = admin ? await this.#adminRequest(id) : await this.#mine(me, id)
     if (
       admin &&
@@ -281,15 +289,18 @@ export class PrivacyService {
       'scheduled',
       'ready',
     ]
-    if (!cancellable.includes(request.status))
+    // An erasure that has started running may already have erased data: it must finish (or be
+    // reported failed), never read "cancelled".
+    const started = request.kind === 'erasure' && request.runAttempts > 0
+    if (!cancellable.includes(request.status) || started)
       throw new PrivacyProblem('privacy_invalid_state', { params: { action: 'cancelled' } })
     const now = this.#o.now()
-    const done = await this.#o.store.transition(request.id, [request.status], {
-      status: 'cancelled',
-      finished_at: now,
-      confirm_hash: null,
-      file_key: null,
-    })
+    const done = await this.#o.store.transition(
+      request.id,
+      [request.status],
+      { status: 'cancelled', finished_at: now, confirm_hash: null, file_key: null },
+      sql`${sql.id('run_attempts')} = ${request.runAttempts}`,
+    )
     if (!done)
       throw new PrivacyProblem('privacy_invalid_state', { params: { action: 'cancelled' } })
     if (request.fileKey !== undefined) await this.#deleteFile(request.id, request.fileKey)
@@ -298,6 +309,9 @@ export class PrivacyService {
       from: request.status,
     })
     await this.#changed(request, 'cancelled')
+    // The subject hears about an admin stopping their request.
+    if (admin && request.userId !== undefined)
+      await this.#o.notifier.requestCancelled(request.userId, request.id)
     return this.#view(await this.#reload(request.id), admin)
   }
 
@@ -338,7 +352,18 @@ export class PrivacyService {
     const tenant = currentTenant()
     try {
       const text = await this.#o.files.read(tenant, request.id, request.fileKey)
-      await this.#audit('export.downloaded', request, 'self', me, { bytes: request.fileBytes ?? 0 })
+      // The export is claimed and its file about to go: a failing audit write must not cost the
+      // person their copy, so it is logged instead.
+      try {
+        await this.#audit('export.downloaded', request, 'self', me, {
+          bytes: request.fileBytes ?? 0,
+        })
+      } catch (error) {
+        this.#o.logger.warn('privacy: an audit entry could not be written', {
+          request: request.id,
+          ...errorFields(error),
+        })
+      }
       await this.#changed(request, 'downloaded')
       return text
     } catch (error) {
@@ -458,6 +483,9 @@ export class PrivacyService {
     const context: CreateContext = { kind, userId }
     if (!(await may(this.#o.policies(), this.#o.settings.adminPolicy, 'create', ctx.user, context)))
       throw new PrivacyProblem('privacy_forbidden')
+    // A code goes to the admin's own address, read from the users table: only for user actors.
+    if (this.#confirmation(kind) === 'code' && me.type !== this.#o.settings.users.type)
+      throw new PrivacyProblem('privacy_forbidden')
     const subject = { type: this.#o.settings.users.type, id: userId }
     return this.#create(
       ctx,
@@ -502,16 +530,23 @@ export class PrivacyService {
       const tenant = currentTenant()
       const file = await this.#o.files.write(tenant, request.id, text)
       const report: RequestReport = { sources: outcomes }
-      const ready = await this.#o.store.transition(request.id, ['running'], {
-        status: 'ready',
-        file_key: file.key,
-        file_bytes: file.bytes,
-        expires_at: now + this.#o.settings.exports.keepHours * HOUR,
-        finished_at: now,
-        report: JSON.stringify(report),
-      })
+      // Only while the subject still exists here: an erasure that completed meanwhile cleared
+      // `user_id`, and a fresh copy of half-erased data must not appear after it.
+      const ready = await this.#o.store.transition(
+        request.id,
+        ['running'],
+        {
+          status: 'ready',
+          file_key: file.key,
+          file_bytes: file.bytes,
+          expires_at: now + this.#o.settings.exports.keepHours * HOUR,
+          finished_at: now,
+          report: JSON.stringify(report),
+        },
+        sql`${sql.id('user_id')} IS NOT NULL AND ${this.#stillMine(request)}`,
+      )
       if (!ready) {
-        // Cancelled (or taken over) meanwhile: never leave an orphaned file behind.
+        // Cancelled, erased or taken over meanwhile: never leave an orphaned file behind.
         await this.#deleteFile(request.id, file.key)
         return 'skipped'
       }
@@ -557,8 +592,9 @@ export class PrivacyService {
       return 'done'
     }
     let outcomes: SourceOutcome[]
+    let tenants: readonly string[]
     try {
-      const tenants = await this.#tenantsFor(request, subject)
+      tenants = await this.#tenantsFor(request, subject)
       outcomes = await eraseAll({
         sources: this.#o.registry.list(),
         subject,
@@ -588,12 +624,20 @@ export class PrivacyService {
       })
     }
     const now = this.#o.now()
-    await this.#o.store.transition(request.id, ['running'], {
-      status: 'completed',
-      finished_at: now,
-      report: JSON.stringify({ sources: outcomes } satisfies RequestReport),
-    })
-    await this.#o.store.forgetUser(subject.type, subject.id)
+    // Only the run that still holds the request completes it (a stale run that was taken over
+    // must not write "completed" over the other run's outcome).
+    const completed = await this.#o.store.transition(
+      request.id,
+      ['running'],
+      {
+        status: 'completed',
+        finished_at: now,
+        report: JSON.stringify({ sources: outcomes } satisfies RequestReport),
+      },
+      this.#stillMine(request),
+    )
+    if (!completed) return 'skipped'
+    await this.#afterErasure(subject, tenants, now)
     await this.#audit('erasure.completed', request, 'system', undefined, { sources: outcomes })
     await this.#changed(request, 'completed')
     return 'done'
@@ -639,8 +683,10 @@ export class PrivacyService {
     for (const source of this.#o.registry.list()) {
       const rule = source.retention
       if (rule === undefined) continue
-      // Global sources hold everyone's rows: prune them once, in the run without a tenant.
+      // Global sources hold everyone's rows: prune them once, in the run without a tenant; in a
+      // tenancy app that run prunes only them (tenant sources need --tenant).
       if (source.scope === 'global' && tenant !== undefined) continue
+      if (source.scope === 'tenant' && tenant === undefined && this.#o.tenancy === true) continue
       const override = this.#o.settings.retention.sources[source.name]
       const days = override === undefined ? rule.days : override
       if (days === null) continue
@@ -653,6 +699,9 @@ export class PrivacyService {
         })
       }
     }
+    // The package's own tables are per tenant in a tenancy app: only a named tenant's run has them.
+    if (tenant === undefined && this.#o.tenancy === true)
+      return { sources, exportsExpired: 0, codesExpired: 0, requests: 0 }
     let exportsExpired = 0
     for (const request of await this.#o.store.due(['ready'], 'expires_at', now, 500)) {
       const done = await this.#o.store.transition(request.id, ['ready'], {
@@ -712,18 +761,14 @@ export class PrivacyService {
     const open = await this.#o.store.openOf(subject.type, subject.id, kind)
     if (open !== undefined)
       throw new PrivacyProblem('privacy_request_open', { params: { id: open.id } })
-    const settings = this.#o.settings
+    const mode = this.#confirmation(kind)
     // Re-authentication is checked before anything is written.
-    if (
-      kind === 'erasure' &&
-      settings.erasure.confirmation === 'reauth' &&
-      !(await this.#reauthenticated(ctx))
-    )
+    if (mode === 'reauth' && !(await this.#reauthenticated(ctx)))
       throw new PrivacyProblem('privacy_reauth_required')
     const now = this.#o.now()
     const request = await this.#o.store.create({
       kind,
-      status: kind === 'export' ? 'pending' : 'awaiting_confirmation',
+      status: kind === 'export' && mode !== 'code' ? 'pending' : 'awaiting_confirmation',
       userType: subject.type,
       userId: subject.id,
       subjectRef: this.#o.refs.of(subject.type, subject.id),
@@ -733,14 +778,45 @@ export class PrivacyService {
       scope,
       requestedAt: now,
     })
+    // Two requests filed at once: the older one stands, this one is withdrawn (no unique index
+    // can say "one open request" on every engine).
+    const first = (await this.#o.store.openList(subject.type, subject.id, kind))[0]
+    if (first !== undefined && first.id !== request.id) {
+      await this.#o.store.transition(request.id, [request.status], {
+        status: 'cancelled',
+        finished_at: now,
+      })
+      throw new PrivacyProblem('privacy_request_open', { params: { id: first.id } })
+    }
     await this.#audit('request.created', request, by, requester, { kind, scope })
-    if (kind === 'export') {
-      await this.#dispatch('export', request.id, 0)
+    if (mode === 'code') {
+      await this.#sendCode(request, requester, by, now)
       return this.#view(await this.#reload(request.id), by === 'admin')
     }
-    if (settings.erasure.confirmation === 'reauth') return this.#schedule(request, now, requester)
-    await this.#sendCode(request, requester, by, now)
+    if (kind === 'erasure') return this.#schedule(request, now, requester)
+    await this.#dispatch('export', request.id, 0)
     return this.#view(await this.#reload(request.id), by === 'admin')
+  }
+
+  /** How requests of `kind` are confirmed. */
+  #confirmation(kind: RequestKind): 'code' | 'reauth' | 'none' {
+    return kind === 'export'
+      ? this.#o.settings.exports.confirmation
+      : this.#o.settings.erasure.confirmation
+  }
+
+  /** A confirmed export: it becomes pending and its job is queued. */
+  async #startExport(request: StoredRequest, now: number, actor: ActorRef): Promise<RequestView> {
+    const done = await this.#o.store.transition(request.id, ['awaiting_confirmation'], {
+      status: 'pending',
+      confirm_hash: null,
+      confirmed_at: now,
+    })
+    if (!done)
+      throw new PrivacyProblem('privacy_invalid_state', { params: { action: 'confirmed' } })
+    await this.#audit('request.confirmed', request, request.requestedBy, actor, { kind: 'export' })
+    await this.#dispatch('export', request.id, 0)
+    return this.#view(await this.#reload(request.id), request.requestedBy === 'admin')
   }
 
   async #sendCode(
@@ -752,7 +828,7 @@ export class PrivacyService {
     const settings = this.#o.settings
     const code = newCode()
     await this.#o.store.transition(request.id, ['awaiting_confirmation'], {
-      confirm_hash: codeHash(request.id, code),
+      confirm_hash: codeHash(this.#o.refs.codeKey, request.id, code),
       confirm_expires_at: now + settings.erasure.codeMinutes * 60_000,
       confirm_attempts: 0,
     })
@@ -768,7 +844,13 @@ export class PrivacyService {
               { id: request.userId ?? '' },
               settings.messages,
             )
-      const mail = new ErasureCodeMail(code, settings.erasure.codeMinutes, who, settings.messages)
+      const mail = new ErasureCodeMail(
+        code,
+        settings.erasure.codeMinutes,
+        who,
+        settings.messages,
+        request.kind,
+      )
       const mailer =
         settings.erasure.mailer === undefined ? manager : manager.mailer(settings.erasure.mailer)
       await mailer.to(address).send(mail)
@@ -802,20 +884,18 @@ export class PrivacyService {
       !expired &&
       typeof code === 'string' &&
       request.confirmHash !== undefined &&
-      codeMatches(request.id, code, request.confirmHash)
+      codeMatches(this.#o.refs.codeKey, request.id, code, request.confirmHash)
     if (right) return
-    const attempts = request.confirmAttempts + 1
-    // One step: count the wrong try, and cancel on expiry or the last allowed try.
-    const cancel = expired || attempts >= max
-    const changed = await this.#o.store.transition(
-      request.id,
-      ['awaiting_confirmation'],
-      cancel
-        ? { status: 'cancelled', confirm_hash: null, confirm_attempts: attempts, finished_at: now }
-        : { confirm_attempts: attempts },
-      sql`${sql.id('confirm_attempts')} = ${request.confirmAttempts}`,
-    )
-    if (changed && cancel)
+    // Every wrong try counts, even in parallel (an atomic increment); the last allowed one, or
+    // any try after expiry, cancels the request.
+    const cancelled = expired
+      ? await this.#o.store.transition(request.id, ['awaiting_confirmation'], {
+          status: 'cancelled',
+          confirm_hash: null,
+          finished_at: now,
+        })
+      : await this.#o.store.countWrongCode(request.id, max, now)
+    if (cancelled)
       await this.#audit('request.cancelled', request, 'system', me, {
         reason: expired ? 'code_expired' : 'too_many_attempts',
       })
@@ -841,6 +921,37 @@ export class PrivacyService {
       await this.#o.notifier.erasureScheduled(request.userId, request.id, scheduledFor)
     await this.#changed(request, 'scheduled')
     return this.#view(await this.#reload(request.id), request.requestedBy === 'admin')
+  }
+
+  /**
+   * After an erasure, in each tenant it reached: cancel the subject's open exports and delete
+   * their files (a copy of the data must not outlive its erasure), then clear the subject's id
+   * from their privacy requests (only the pseudonym stays).
+   */
+  async #afterErasure(
+    subject: PrivacySubject,
+    tenants: readonly string[],
+    now: number,
+  ): Promise<void> {
+    const places: readonly (string | undefined)[] = tenants.length === 0 ? [undefined] : tenants
+    for (const tenant of places) {
+      const work = async (): Promise<void> => {
+        for (const open of await this.#o.store.openList(subject.type, subject.id, 'export')) {
+          const done = await this.#o.store.transition(open.id, [open.status], {
+            status: 'cancelled',
+            finished_at: now,
+            confirm_hash: null,
+            file_key: null,
+          })
+          if (!done) continue
+          if (open.fileKey !== undefined) await this.#deleteFile(open.id, open.fileKey)
+          await this.#audit('request.cancelled', open, 'system', undefined, { reason: 'erased' })
+        }
+        await this.#o.store.forgetUser(subject.type, subject.id)
+      }
+      if (tenant === undefined || tenant === currentTenant()) await work()
+      else await runWithTenant(tenant, work)
+    }
   }
 
   /** Claim a due request for work; a string says why not. */
@@ -871,7 +982,7 @@ export class PrivacyService {
         sql`${sql.id('started_at')} < ${now - STALE_MS}`,
       ))
     if (!taken) return 'skipped'
-    return { ...request, status: 'running', runAttempts: request.runAttempts + 1 }
+    return { ...request, status: 'running', runAttempts: request.runAttempts + 1, startedAt: now }
   }
 
   async #retryOrFail(
@@ -882,11 +993,16 @@ export class PrivacyService {
     const now = this.#o.now()
     if (request.runAttempts < MAX_RUNS) {
       const delay = 5 * 60 * request.runAttempts
-      const back = await this.#o.store.transition(request.id, ['running'], {
-        status: request.kind === 'export' ? 'pending' : 'scheduled',
-        scheduled_for: now + delay * 1000,
-        report: JSON.stringify(report),
-      })
+      const back = await this.#o.store.transition(
+        request.id,
+        ['running'],
+        {
+          status: request.kind === 'export' ? 'pending' : 'scheduled',
+          scheduled_for: now + delay * 1000,
+          report: JSON.stringify(report),
+        },
+        this.#stillMine(request),
+      )
       if (back)
         await this.#dispatch(request.kind === 'export' ? 'export' : 'erase', request.id, delay)
       return 'retry'
@@ -899,17 +1015,24 @@ export class PrivacyService {
     event: 'export.failed' | 'erasure.failed',
     report: RequestReport,
   ): Promise<RunOutcome> {
-    await this.#o.store.transition(request.id, ['running'], {
-      status: 'failed',
-      finished_at: this.#o.now(),
-      report: JSON.stringify(report),
-    })
+    const failed = await this.#o.store.transition(
+      request.id,
+      ['running'],
+      { status: 'failed', finished_at: this.#o.now(), report: JSON.stringify(report) },
+      this.#stillMine(request),
+    )
+    if (!failed) return 'skipped'
     await this.#audit(event, request, 'system', undefined, {
       sources: report.sources,
       error: report.error ?? null,
     })
     await this.#changed(request, 'failed')
     return 'failed'
+  }
+
+  /** The condition that this run still holds the request (no takeover happened since). */
+  #stillMine(request: StoredRequest): ReturnType<typeof sql> {
+    return sql`${sql.id('started_at')} = ${request.startedAt ?? 0}`
   }
 
   async #dispatch(job: 'export' | 'erase', id: string, delaySeconds: number): Promise<void> {

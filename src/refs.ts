@@ -14,6 +14,7 @@ import type { Keyring } from '@strutvane/framework'
 
 const SUBJECT_PURPOSE = 'privacy:subject-ref'
 const AUDIT_PURPOSE = 'privacy:audit-chain'
+const CODE_PURPOSE = 'privacy:confirm-code'
 
 /**
  * Pseudonyms and audit hashes for one app.
@@ -27,6 +28,8 @@ export interface Pseudonyms {
   of(type: string, id: string): string
   /** The pseudonyms of `type:id` under every key, current first (for lookups after a rotation). */
   candidates(type: string, id: string): readonly string[]
+  /** The key confirmation codes are hashed with (HMAC), derived for that purpose only. */
+  readonly codeKey: Buffer
   /** The current key's public id (stored with each audit row). */
   readonly keyId: string
   /** HMAC-SHA256 of `text` (hex) under the audit key with this id, or `undefined` for an unknown key. */
@@ -50,6 +53,7 @@ export function createPseudonyms(keyring: Keyring): Pseudonyms {
     `p1_${mac(key, `${type}:${id}`).toString('base64url')}`
   return {
     keyId: current.id,
+    codeKey: keyring.derive(CODE_PURPOSE, current),
     of: (type, id) => pseudonym(keyring.derive(SUBJECT_PURPOSE, current), type, id),
     candidates: (type, id) => subjectKeys.map((key) => pseudonym(key, type, id)),
     auditHash(keyId, text) {

@@ -94,6 +94,26 @@ export function tenantColumnOf(model: RowModel): string | undefined {
 }
 
 /**
+ * In a tenancy app, the package's own tables must carry the tenant column: without it the ORM
+ * applies no tenant scope and one team's admin would read and change every team's requests. A
+ * table migrated before teams were switched on (or with `--no-tenancy`) is refused, with the fix.
+ *
+ * @throws Error `privacy_tables_not_tenant_scoped`, naming the table.
+ * @example
+ * requireTenantColumn(rowModel('privacy_requests'), true)
+ */
+export function requireTenantColumn(model: RowModel, tenancy: boolean): RowModel {
+  if (tenancy && tenantColumnOf(model) === undefined)
+    throw Object.assign(
+      new Error(
+        `${model.table} has no tenant column, but tenancy is on: add t.tenant() to it in a migration (the privacy tables must be per tenant).`,
+      ),
+      { name: 'PrivacyTablesNotTenantScoped', code: 'privacy_tables_not_tenant_scoped' },
+    )
+  return model
+}
+
+/**
  * The tenant condition of a direct statement on `model`'s table: `tenant_col = ? AND ` and the
  * tenant set for the transaction, or nothing when the table has no tenant column (the statement
  * still runs in the active tenant when there is one, so any hand-written row-level security

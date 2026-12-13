@@ -34,6 +34,7 @@ export const CONSENT_EVENT = 'privacy.consent.changed'
 /** The notification types (stored in the notifications table). */
 export const EXPORT_READY_TYPE = 'privacy-export-ready'
 export const ERASURE_SCHEDULED_TYPE = 'privacy-erasure-scheduled'
+export const REQUEST_CANCELLED_TYPE = 'privacy-request-cancelled'
 
 /**
  * The payload of `privacy.request.changed`.
@@ -91,6 +92,8 @@ export interface NotifierOptions {
 export interface PrivacyNotifier {
   exportReady(userId: string, requestId: string): Promise<void>
   erasureScheduled(userId: string, requestId: string, scheduledFor: number): Promise<void>
+  /** An administrator cancelled one of the user's requests: they are told. */
+  requestCancelled(userId: string, requestId: string): Promise<void>
   requestChanged(payload: RequestChangedPayload, tenantId: string | undefined): Promise<void>
   consentChanged(payload: ConsentChangedPayload, tenantId: string | undefined): Promise<void>
 }
@@ -167,6 +170,16 @@ export function createNotifier(options: NotifierOptions): PrivacyNotifier {
           'The erasure of your personal data was confirmed. Until it runs you can cancel it in your privacy settings in the app.',
         ),
         { request_id: requestId, scheduled_for: new Date(scheduledFor).toISOString() },
+      ),
+    requestCancelled: (userId, requestId) =>
+      send(
+        userId,
+        definition(
+          REQUEST_CANCELLED_TYPE,
+          'A privacy request was cancelled',
+          'An administrator cancelled one of your privacy requests. Open your privacy settings in the app to see it, or ask again.',
+        ),
+        { request_id: requestId },
       ),
     requestChanged: (payload, tenantId) => emit(REQUEST_EVENT, payload, tenantId),
     consentChanged: (payload, tenantId) => emit(CONSENT_EVENT, payload, tenantId),

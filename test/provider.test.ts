@@ -110,12 +110,27 @@ describe('PrivacyServiceProvider', () => {
     ])
   })
 
-  it('does not schedule the commands with tenancy on, and says how', async () => {
+  it('with tenancy on, schedules only the (global) prune, and warns how to schedule the rest', async () => {
     const fx = await privacyApp({ tenancy: true })
-    expect(fx.app.schedules.length).toBe(0)
-    expect(fx.logger.messages('info')).toContain(
-      'privacy: schedule privacy:process and privacy:prune per tenant',
+    const names: string[] = []
+    const schedule = {
+      command(name: string) {
+        names.push(name)
+        return { everyFifteenMinutes: () => undefined, daily: () => undefined }
+      },
+    }
+    for (const definition of fx.app.schedules) definition(schedule as never, {} as never)
+    expect(names).toEqual(['privacy:prune'])
+    expect(fx.logger.messages('warn')).toEqual(
+      expect.arrayContaining([
+        'privacy: schedule privacy:process and privacy:prune per tenant',
+        'privacy: a user erasure reaches only the team it was asked in',
+      ]),
     )
+    // The run without a tenant prunes global sources only, and doesn't fail.
+    const out = { success: () => undefined }
+    const result = await command(fx, 'privacy:prune').run({ flags: {}, out })
+    expect(result.data).toMatchObject({ exportsExpired: 0, requests: 0 })
   })
 
   it('privacy:sources lists the inventory; prune and process report counts; bad tenants are refused', async () => {

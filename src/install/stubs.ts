@@ -55,6 +55,11 @@ export default defineConfig((env) => ({
     maxBytes: 25 * 1024 * 1024,
     /** The longest one source may take, in seconds. */
     sourceTimeoutSeconds: 60,
+    /**
+     * An export is all of a person's data, so a stolen session must not be enough: 'code' mails
+     * a code to confirm (default), 'reauth' uses PrivacyReauthToken, 'none' skips it.
+     */
+    confirmation: 'code',
   },
   erasure: {
     /**
@@ -147,7 +152,9 @@ import { PrivacyRegistryToken, tableSource } from '@strutvane/privacy'
 export class PrivacySourcesProvider extends ServiceProvider {
   override boot(app: Application): void {
     app.make(PrivacyRegistryToken).register(
-      // The account itself: exported without hidden columns (the password hash), deleted last.
+      // The account itself, deleted last. Only the listed columns are exported: list what is
+      // personal data and never secrets (columns marked .hidden() or .secret() in the migration
+      // are left out anyway; a hidden list on your model class is not seen here).
       // Tables that reference users with a foreign key need their own sources (with a lower
       // order), or the delete fails and the erasure is reported as partial.
       tableSource({
@@ -157,9 +164,11 @@ export class PrivacySourcesProvider extends ServiceProvider {
         scope: 'global',
         order: 1000,
         match: (user) => ({ id: user.id }),
+        columns: ['id', 'name', 'email', 'email_verified_at'],
         erase: { strategy: 'delete' },
       }),
       // More examples (uncomment what your app has):
+      // A table without a tenant column holds every team's rows: give its source scope: 'global'.
       // tableSource({ name: 'notifications', table: 'notifications', match: (u) => ({ notifiable_type: 'users', notifiable_id: u.id }), erase: { strategy: 'delete' } }),
       // tableSource({ name: 'comments', table: 'comments', match: (u) => ({ author_type: 'user', author_id: u.id }), erase: { strategy: 'anonymise', set: { body: '', mentions: '[]', author_id: '[erased]' } } }),
       // tableSource({ name: 'activity', table: 'activity_log', match: (u) => ({ causer_type: 'user', causer_id: u.id }), erase: { strategy: 'pseudonymise', columns: ['causer_id'] } }),
