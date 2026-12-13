@@ -637,7 +637,7 @@ export class PrivacyService {
     // The aftermath first (idempotent): if it fails, the run is retried like a failed source,
     // instead of a "completed" erasure leaving exports and ids behind.
     try {
-      await this.#afterErasure(subject, tenants, now)
+      await this.#afterErasure(subject, tenants, now, request.id)
     } catch (error) {
       this.#o.logger.warn('privacy: the cleanup after an erasure failed', {
         request: request.id,
@@ -657,6 +657,9 @@ export class PrivacyService {
         status: 'completed',
         finished_at: now,
         report: JSON.stringify({ sources: outcomes } satisfies RequestReport),
+        // The erasure's own row forgets the subject last, in the same step that completes it.
+        user_id: null,
+        ...(request.requestedBy === 'self' ? { requester_id: null } : {}),
       },
       this.#stillMine(request),
     )
@@ -955,6 +958,7 @@ export class PrivacyService {
     subject: PrivacySubject,
     tenants: readonly string[],
     now: number,
+    requestId: string,
   ): Promise<void> {
     const places: readonly (string | undefined)[] = tenants.length === 0 ? [undefined] : tenants
     for (const tenant of places) {
@@ -970,7 +974,7 @@ export class PrivacyService {
           if (open.fileKey !== undefined) await this.#deleteFile(open.id, open.fileKey)
           await this.#audit('request.cancelled', open, 'system', undefined, { reason: 'erased' })
         }
-        await this.#o.store.forgetUser(subject.type, subject.id)
+        await this.#o.store.forgetUser(subject.type, subject.id, requestId)
       }
       if (tenant === undefined || tenant === currentTenant()) await work()
       else await runWithTenant(tenant, work)

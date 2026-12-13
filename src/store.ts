@@ -462,18 +462,19 @@ export class PrivacyStore {
 
   /**
    * Clear the subject's id from every request of theirs in this tenant (after their erasure):
-   * only the pseudonym stays.
+   * only the pseudonym stays. `exceptId` (the running erasure) keeps its id until it completes,
+   * so a cleanup that fails partway is retried with its subject still known.
    *
    * @example
    * await store.forgetUser('user', '7')
    */
-  async forgetUser(userType: string, userId: string): Promise<void> {
+  async forgetUser(userType: string, userId: string, exceptId?: string): Promise<void> {
     const model = this.#requestModel
     const tenant = tenantCondition(model, this.#tenant())
     await runStatement(
       model,
       'privacy: forget an erased user in requests',
-      sql`UPDATE ${sql.id(REQUESTS_TABLE)} SET ${sql.id('user_id')} = ${null}, ${sql.id('requester_id')} = CASE WHEN ${sql.id('requester_type')} = ${userType} AND ${sql.id('requester_id')} = ${userId} THEN NULL ELSE ${sql.id('requester_id')} END WHERE ${tenant.where}${sql.id('user_type')} = ${userType} AND ${sql.id('user_id')} = ${userId}`,
+      sql`UPDATE ${sql.id(REQUESTS_TABLE)} SET ${sql.id('user_id')} = ${null}, ${sql.id('requester_id')} = CASE WHEN ${sql.id('requester_type')} = ${userType} AND ${sql.id('requester_id')} = ${userId} THEN NULL ELSE ${sql.id('requester_id')} END WHERE ${tenant.where}${sql.id('user_type')} = ${userType} AND ${sql.id('user_id')} = ${userId}${exceptId === undefined ? sql`` : sql` AND ${sql.id('id')} <> ${Number(exceptId)}`}`,
       tenant.options,
     )
   }

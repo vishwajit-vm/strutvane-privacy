@@ -282,6 +282,47 @@ describe('the cleanup after an erasure', () => {
   })
 })
 
+describe('a cleanup that fails partway, in another tenant', () => {
+  it('keeps the subject on the erasure, retries, and completes everywhere afterwards', async () => {
+    const { PrivacyTenantsToken } = await import('../src/tokens.ts')
+    const { TENANT_B } = await import('./helpers/app.ts')
+    // Literal in the trigger below: SQLite triggers can't take bound parameters.
+    expect(TENANT_B).toBe('01937e2a-0000-7000-8000-00000000000b')
+    const fx = await privacyApp({
+      tenancy: true,
+      settings: { erasure: { coolingOffHours: 0 } },
+      before: (app) =>
+        app.container.value(PrivacyTenantsToken, { tenantsOf: async () => [TENANT_A, TENANT_B] }),
+    })
+    await seed(fx, TENANT_A)
+    const inA = actor('1', ['member'], TENANT_A)
+    const inB = actor('1', ['member'], TENANT_B)
+    // A ready export in team B, then the erasure from team A.
+    await fx.json('POST', '/api/privacy/requests', { actor: inB, body: { kind: 'export' } })
+    // Team B's request rows refuse to forget the user (a database failure there).
+    const run = (statement: ReturnType<typeof sql>) =>
+      runWithoutTenant('test', () => fx.connection.run(unsafeRaw('test', statement)))
+    await run(
+      sql`CREATE TRIGGER fail_b BEFORE UPDATE OF user_id ON privacy_requests WHEN OLD.tenant_id = '01937e2a-0000-7000-8000-00000000000b' BEGIN SELECT RAISE(ABORT, 'down'); END`,
+    )
+    await fx.json('POST', '/api/privacy/requests', { actor: inA, body: { kind: 'erasure' } })
+    await confirmWithCode(fx, '2', inA)
+    let rows = await fx.rows('privacy_requests')
+    expect(rows.find((row) => row['id'] === 2)).toMatchObject({ status: 'scheduled', user_id: '1' })
+    await run(sql`DROP TRIGGER fail_b`)
+    fx.clock.advance(HOUR)
+    await fx.inApp(() => fx.service().processDue(), TENANT_A)
+    rows = await fx.rows('privacy_requests')
+    expect(rows.map((row) => [row['id'], row['status'], row['user_id']])).toEqual([
+      [1, 'cancelled', null],
+      [2, 'completed', null],
+    ])
+    expect((await fx.rows('privacy_audit')).map((row) => row['event'])).toContain(
+      'erasure.completed',
+    )
+  })
+})
+
 describe('privacy tables in a tenancy app', () => {
   it('without a tenant column, every request is refused (503, logged with a code)', async () => {
     const fx = await privacyApp({ tenancy: true, migrationTenancy: false })
