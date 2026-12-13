@@ -19,6 +19,7 @@ import {
   PrivacyProblem,
 } from '../src/errors.ts'
 import { formatMessage, PRIVACY_MESSAGES_EN } from '../src/messages.ts'
+import { may } from '../src/policy.ts'
 import { resolveSettings } from '../src/settings.ts'
 
 describe('resolveSettings', () => {
@@ -178,5 +179,40 @@ describe('problems and messages', () => {
       code: 'x',
     })
     expect(errorFields('text')).toEqual({ error: 'string', code: null })
+  })
+})
+
+describe('may', () => {
+  it('allows only a literal true, and a policy that throws denies', async () => {
+    const registry = (answer: () => unknown) => ({ allows: async () => answer() }) as never
+    expect(
+      await may(
+        registry(() => true),
+        'PrivacyRequest',
+        'viewAny',
+        null,
+        {},
+      ),
+    ).toBe(true)
+    expect(
+      await may(
+        registry(() => 'yes'),
+        'PrivacyRequest',
+        'viewAny',
+        null,
+        {},
+      ),
+    ).toBe(false)
+    expect(
+      await may(
+        registry(() => {
+          throw new Error('policy bug')
+        }),
+        'PrivacyRequest',
+        'viewAny',
+        null,
+        {},
+      ),
+    ).toBe(false)
   })
 })

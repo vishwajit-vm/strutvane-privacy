@@ -1,15 +1,203 @@
-# strutvane-privacy
+# @strutvane/privacy
 
-> **Status: planned, not built yet.** This repository reserves the name and will hold the package when it is built. Nothing here is usable today.
+GDPR tooling for a [Strutvane](https://github.com/vishwajit-vm/strutvane) app: people can download a copy of their personal data, ask for its erasure, and grant or withdraw consent; you declare where personal data lives and how long it is kept. Tenant-scoped, deny by default, and nothing personal in its own audit trail.
 
-**Privacy tools**: Personal data export and erasure (GDPR).
+> **Not legal advice.** This package gives an app the mechanics that data-protection laws (the EU GDPR, the UK GDPR, India's DPDP Act and others like them) expect: access and portability, erasure, consent records, retention. Whether your app complies depends on what you declare as personal data, the lawful bases you rely on, how long you keep data and why, and your own processes. Ask a lawyer about those; this package can't decide them for you.
 
 | | |
 |---|---|
-| Package | `@strutvane/privacy` (not published yet) |
-| Part of | [Strutvane](https://github.com/vishwajit-vm/strutvane), a TypeScript framework and package ecosystem for B2B apps, in the spirit of Laravel |
-| Roadmap | phase 4, planned for the 1.x line ([delivery plan](https://github.com/vishwajit-vm/strutvane/blob/main/docs/21-delivery-plan.md)) |
-| Docs | https://vishwajit-vm.github.io/strutvane-docs/ |
+| Package | `@strutvane/privacy` (0.1 in development, not on npm yet) |
+| Needs | `@strutvane/framework` `^0.4.0` (peer) |
+| Design | [`RFC.md`](./RFC.md) (threat model in §14) |
 | License | MIT |
 
-When it is ready it installs itself into a Strutvane app with `node strut install:privacy`.
+## Install
+
+```bash
+npm install @strutvane/privacy
+node strut install:privacy      # config, admin policy, sources provider, migration, .env keys, providers
+node strut migrate
+```
+
+The installer writes:
+
+- `config/privacy.ts`: the settings below;
+- `app/providers/privacy-sources.provider.ts`: where you declare your personal data (it starts with the `users` table);
+- `app/policies/privacy-request.policy.ts`: who administers requests (nobody, until you say who);
+- the `create_privacy_tables` migration (`privacy_requests`, `privacy_consents`, `privacy_audit`), with the tenant column and PostgreSQL row-level security when the app has teams;
+- `PRIVACY_ENABLED`, `PRIVACY_EXPORT_DISK` and `PRIVACY_COOLING_OFF_HOURS` in `.env` and `.env.example`;
+- `PrivacyServiceProvider` and `PrivacySourcesProvider` in `bootstrap/providers.ts`.
+
+Running it twice changes nothing; `--tenancy` / `--no-tenancy` overrides the detection. Uninstalling keeps your files and tables (consent proofs and the audit chain are never deleted as a side effect).
+
+## 1. Declare where personal data lives
+
+Nothing is guessed: a table is exported or erased only because a **source** says so. Every source also says what erasure does to it.
+
+```ts
+// app/providers/privacy-sources.provider.ts
+import { definePrivacySource, PrivacyRegistryToken, tableSource } from '@strutvane/privacy'
+
+app.make(PrivacyRegistryToken).register(
+  // The account itself: global (not per team), exported without hidden columns, deleted last.
+  tableSource({ name: 'account', table: 'users', scope: 'global', order: 1000, match: (user) => ({ id: user.id }), erase: { strategy: 'delete' } }),
+  // Rows that belong to the user.
+  tableSource({ name: 'notes', table: 'notes', match: (user) => ({ user_id: user.id }), columns: ['id', 'text', 'created_at'], erase: { strategy: 'delete' },
+    retention: { column: 'created_at', days: 365, unit: 'date' } }),
+  // Rows to keep, but no longer about anyone.
+  tableSource({ name: 'orders', table: 'orders', match: (user) => ({ customer_id: user.id }),
+    erase: { strategy: 'anonymise', set: { customer_name: '[erased]', customer_email: null } } }),
+  // Data you must keep (say why: it appears in the export and the erasure report).
+  tableSource({ name: 'invoices', table: 'invoices', match: (user) => ({ customer_id: user.id }),
+    erase: { strategy: 'retain', reason: 'Invoices are kept for 10 years under tax law.' } }),
+  // Anything else: an external CRM, files, a search index.
+  definePrivacySource({
+    name: 'crm',
+    description: 'What our CRM holds about you.',
+    collect: (user, ctx) => crm.contactFor(user.id, { signal: ctx.signal }),
+    erase: { strategy: 'delete', run: (user) => crm.forget(user.id) },
+  }),
+)
+```
+
+| Erase strategy | What happens |
+|---|---|
+| `delete` | the rows are deleted |
+| `anonymise` | `set` replaces the personal columns with fixed values; the row stays, unlinkable |
+| `pseudonymise` | the listed `columns` get the user's keyed pseudonym (`user.ref`): rows stay linkable to each other, not to the person |
+| `retain` | kept, with the reason you give |
+
+`node strut privacy:sources` lists what is registered (your inventory). A source without an erase rule is refused when it is defined.
+
+- **`scope`:** `tenant` (default) runs in the request's team; `global` (tables without a tenant column, like `users`) runs outside any team, and only for a user's own request (a team admin can never erase an account that may belong to other teams too).
+- **`order`:** erasure order, ascending (default 100). Put the account last, and the tables that reference it with a foreign key before it.
+- **Erasure writes are direct `DELETE`/`UPDATE` statements**, not model saves, so no model events fire: an activity log listening to `*.updated` would otherwise store the erased values as the "before" side.
+
+### Other Strutvane packages
+
+Packages never import each other, so you (or the package) declare their tables:
+
+```ts
+// @strutvane/comments: author and body
+tableSource({ name: 'comments', table: 'comments', match: (u) => ({ author_type: 'user', author_id: u.id }),
+  columns: ['id', 'subject_type', 'subject_id', 'body', 'posted_at'],
+  erase: { strategy: 'anonymise', set: { body: '', mentions: '[]', author_id: '[erased]' } } }),
+tableSource({ name: 'comment-reactions', table: 'comment_reactions', match: (u) => ({ user_type: 'user', user_id: u.id }), erase: { strategy: 'delete' } }),
+// @strutvane/activity-log: who did what (pseudonymised), and the history of the user's own record
+tableSource({ name: 'activity', table: 'activity_log', match: (u) => ({ causer_type: 'user', causer_id: u.id }), erase: { strategy: 'pseudonymise', columns: ['causer_id'] } }),
+tableSource({ name: 'activity-about-me', table: 'activity_log', match: (u) => ({ subject_type: 'users', subject_id: u.id }), erase: { strategy: 'delete' } }),
+// The framework's notifications (the in-app bell)
+tableSource({ name: 'notifications', table: 'notifications', match: (u) => ({ notifiable_type: 'users', notifiable_id: u.id }), erase: { strategy: 'delete' } }),
+```
+
+## 2. Exports (access and portability)
+
+A user asks with `POST /api/privacy/requests { "kind": "export" }`. A queued job asks every source about that user (and only that user), builds one JSON document, encrypts it with your app key and stores it on a private disk. When it is ready, the user is notified (the in-app bell, by default) and `GET /api/privacy/requests/{id}` answers a `download_url`:
+
+- valid for 10 minutes (`exports.linkMinutes`), signed for that request only;
+- for the signed-in user the data is about, and nobody else (not even the admin who asked for it);
+- **once**: the first download deletes the file; a ready export no one downloads is deleted after 72 hours (`exports.keepHours`).
+
+A source that throws, times out (`exports.sourceTimeoutSeconds`) or returns something that isn't plain data fails the export (it is retried, then marked `failed`): an incomplete copy is never handed out as "your data". Exports over `exports.maxBytes` (25 MiB) fail too.
+
+## 3. Erasure
+
+1. `POST /api/privacy/requests { "kind": "erasure" }`: a 10-character code is mailed to the user (`users.emailColumn` in `users.table`).
+2. `POST /api/privacy/requests/{id}/confirm { "code": "K7Q2M9XC4D" }`: wrong codes count; 5 cancel the request; codes expire after 30 minutes.
+3. The erasure is **scheduled** 72 hours later (`erasure.coolingOffHours`, `0` for at once). The user is notified and can cancel until then (`POST …/cancel`).
+4. Then every source erases, in order, each in its own transaction. If one fails, the others still run, the request reports a **partial erasure** (never "completed") and is retried; after 3 runs it is `failed` for an admin to look at. When it completes, the user's id is removed from their privacy requests (only a pseudonym stays) and their consent records are pseudonymised (the proof of consent survives without identifying them).
+
+Instead of a mailed code, the app can confirm with its own "signed in again recently" check:
+
+```ts
+// config/privacy.ts: erasure: { confirmation: 'reauth' }
+// a provider's register():
+app.container.value(PrivacyReauthToken, { recentlyAuthenticated: (ctx) => passwordConfirmedWithin(ctx, 15) })
+```
+
+With `reauth` and nothing bound, the boot fails.
+
+## 4. Consent
+
+```ts
+// config/privacy.ts
+consent: { purposes: { newsletter: { version: '2026-12', description: 'Product news by email' } } },
+```
+
+`GET /api/privacy/consents` lists the purposes with the user's choice; `PUT /api/privacy/consents/newsletter { "granted": false }` records a choice (history is append-only). In code:
+
+```ts
+import { PrivacyToken } from '@strutvane/privacy'
+if (await app.make(PrivacyToken).hasConsent(user, 'newsletter')) await sendNewsletter(user)
+```
+
+A grant counts only for the purpose's current `version`: change it when the wording changes, and people are asked again. Listen to `privacy.consent.changed` to react (stop a mailing list).
+
+## 5. Retention
+
+Each source may carry a retention rule (`tableSource`'s `retention: { column, days, unit: 'ms' | 'seconds' | 'date' }`, or `retention: { days, prune(cutoff) }`); `retention.sources.<name>` in `config/privacy.ts` overrides the days, `null` turns a rule off. `node strut privacy:prune` applies them, deletes expired exports, cancels unconfirmed erasures and deletes finished requests after `retention.requestsDays` (365). It is scheduled daily, and `node strut privacy:process` (due exports and erasures the queue didn't run) every 15 minutes.
+
+**With teams (tenancy):** the commands need `--tenant=<uuid>` (repeatable), because the framework can't list tenants yet; they are not scheduled for you. Schedule them per team, for example `schedule.command('privacy:prune', ['--tenant=…']).daily()`.
+
+## 6. The admin side
+
+People who handle requests for others (a privacy officer answering an email) use `/api/privacy/admin/requests` once `app/policies/privacy-request.policy.ts` allows them:
+
+| Method | Allows |
+|---|---|
+| `viewAny(user)` | list and read the team's requests (statuses and reports, never data or links) |
+| `create(user, { kind, userId })` | file a request for a user: check that the user belongs to the admin's team |
+| `cancel(user, { request })` | cancel a request before it runs |
+
+An admin's erasure is confirmed with a code mailed to the admin, has the same cooling-off, and in a team reaches only that team's data. An admin's export is downloadable only by the user it is about.
+
+## The API
+
+Under `/api/privacy` (the `api` middleware group: CSRF for cookie sessions, `throttle:api`); every route needs a signed-in user.
+
+| Request | Answer |
+|---|---|
+| `GET /requests` | your requests |
+| `POST /requests` `{ kind: 'export' \| 'erasure' }` | `202`, the request |
+| `GET /requests/{id}` | the request (+ `download_url` while an export is ready) |
+| `POST /requests/{id}/confirm` `{ code }` | `scheduled` |
+| `POST /requests/{id}/cancel` | `cancelled` |
+| `GET /requests/{id}/download?expires&signature` | the JSON file, once |
+| `GET /consents`, `PUT /consents/{purpose}` `{ granted }` | purposes and choices |
+| `GET /admin/requests?status=&cursor=&limit=`, `GET /admin/requests/{id}` | `viewAny` |
+| `POST /admin/requests` `{ kind, user_id }` | `create` |
+| `POST /admin/requests/{id}/confirm`, `…/cancel` | the admin who asked / `cancel` |
+
+Errors are RFC 9457 problems with stable codes (`privacy_not_found`, `privacy_request_open`, `privacy_confirmation_failed`, `privacy_link_invalid`, `privacy_export_gone`, `privacy_rate_limited`…). Another user's request, another team's and a missing one are the same `404`. Requests are limited per user (5 per hour for creating, confirming, cancelling and downloading; 30 consent changes per minute).
+
+## Configuration
+
+`config/privacy.ts` (every key has a safe default; unknown keys stop the boot):
+
+| Key | Default | |
+|---|---|---|
+| `enabled` | `PRIVACY_ENABLED`, `true` | |
+| `users` | `{ type: 'user', table: 'users', emailColumn: 'email' }` | who the data subjects are |
+| `exports.disk` | `PRIVACY_EXPORT_DISK`, `local` | a private disk (a public one stops the boot) |
+| `exports.linkMinutes` / `keepHours` / `maxBytes` / `sourceTimeoutSeconds` | `10` / `72` / 25 MiB / `60` | |
+| `erasure.confirmation` | `code` | or `reauth` |
+| `erasure.codeMinutes` / `maxAttempts` / `coolingOffHours` | `30` / `5` / `PRIVACY_COOLING_OFF_HOURS`, `72` | |
+| `erasure.mailer` | the default mailer | |
+| `consent.purposes` | `{}` | `{ name: { version, description } }` |
+| `retention.requestsDays` / `retention.sources` | `365` / `{}` | |
+| `notifications.via` | `['database']` | `[]` for none |
+| `rateLimits.requests` / `consents` | `5` per hour / `30` per minute | |
+| `path` | `/api/privacy` | |
+
+## Security notes
+
+- **Only the subject's data:** no self-service request names a user; sources are asked about one user; the download belongs to that user.
+- **At rest:** exports are encrypted (AES-256-GCM, keys from `APP_KEY`, bound to the request id) on a private disk, under keys built from the request id and random bits only.
+- **Audit:** `privacy_audit` is a keyed hash chain without personal data (pseudonyms and counts). `node strut privacy:audit-verify` finds edited, deleted or reordered rows (exit code 3). On PostgreSQL, grant your runtime role `INSERT` but not `UPDATE`/`DELETE` on it.
+- **Pseudonyms** are HMACs under a key derived from `APP_KEY`: `app.make(PrivacyToken).privacyRef('user', '42')` gives the one for a user, so an auditor can find their records.
+- **Logs** carry error names, codes and request ids, never messages or data.
+- **Users in several teams:** bind `PrivacyTenantsToken` (`tenantsOf(user)`) so a user's own export or erasure covers all of them.
+
+## Not in 0.1
+
+The UI (settings pages, the admin page, a cookie banner); files inside exports (one JSON document for now); an inventory generated from column markers (needs the framework's personal-data metadata); crypto-shredding; legal holds beyond `retain`. See RFC §2 and §11.

@@ -271,6 +271,37 @@ for (const engine of ['sqlite', 'pglite'] as const satisfies readonly EngineName
       ).toBe(0)
     })
 
+    it('prunes by a date column', async () => {
+      const fx = await privacyApp({ engine })
+      const now = fx.clock.now()
+      await fx.create('notes', {
+        user_id: '1',
+        text: 'old',
+        written_ms: 0,
+        written_at: new Date(now - 40 * 24 * HOUR),
+      })
+      await fx.create('notes', {
+        user_id: '1',
+        text: 'new',
+        written_ms: 0,
+        written_at: new Date(now - HOUR),
+      })
+      const byDate = tableSource({
+        name: 'dated',
+        table: 'notes',
+        match: (s) => ({ user_id: s.id }),
+        erase: { strategy: 'delete' },
+        retention: { column: 'written_at', days: 30, unit: 'date' },
+      })
+      const pruned = await fx.inApp(
+        () =>
+          byDate.retention?.prune(now - 30 * 24 * HOUR, { tenantId: undefined, now }) ??
+          Promise.resolve(-1),
+      )
+      expect(pruned).toBe(1)
+      expect((await rowsOf(fx, 'notes')).map((row) => row['text'])).toEqual(['new'])
+    })
+
     it('honours a config override, and null turns a rule off', async () => {
       const fx = await privacyApp({ engine, settings: { retention: { sources: { notes: null } } } })
       await fx.create('notes', { user_id: '1', text: 'old', written_ms: 0 })

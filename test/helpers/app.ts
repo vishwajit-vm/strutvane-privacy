@@ -168,6 +168,7 @@ export default migration({
 ${tenancy ? '      t.tenant()\n' : ''}      t.string('user_id')
       t.string('text')
       t.bigInteger('written_ms')
+      t.timestamp('written_at').nullable()
     })
   },
   down(schema) {
