@@ -8,18 +8,17 @@
  * - `privacy:prune [--tenant=<uuid>…]`: retention (scheduled daily);
  * - `privacy:audit-verify [--tenant=<uuid>…]`: check the audit chain, exit 3 when it is broken.
  *
- * Under PostgreSQL row-level security the runtime role only sees the tenant set for the
- * transaction, and 0.4.2 has no way to list tenants (RFC §11 gap 6). So without `--tenant`, a
- * command works on what the connection can see (everything without tenancy, or on SQLite/MySQL;
- * nothing of any tenant under RLS), and `--tenant=<uuid>` (repeatable) works inside each named
- * tenant.
+ * In a tenancy app the privacy tables are per tenant, the ORM refuses them outside a tenant, and
+ * 0.4.2 has no way to list tenants (RFC §11 gap 6). So `--tenant=<uuid>` (repeatable) names the
+ * tenants to work in; without it, a tenancy app gets an error that says so, and an app without
+ * tenancy works on everything.
  *
  * @module
  */
 import type { AnyCommand } from '@strutvane/framework/console'
 import { defineCommand } from '@strutvane/framework/console'
 import { runWithTenant } from '@strutvane/framework/database'
-import { configError } from './errors.ts'
+import { configError, isTenantRequired } from './errors.ts'
 import type { PrivacyService } from './service.ts'
 import type { PrivacyRegistry } from './source.ts'
 
@@ -163,7 +162,16 @@ async function perTenant(
   const tenants = tenantList(flag)
   await run(async () => {
     if (tenants.length === 0) {
-      await work(undefined)
+      try {
+        await work(undefined)
+      } catch (error) {
+        // A tenancy app: the ORM refuses tenant tables outside a tenant (fail closed).
+        if (isTenantRequired(error))
+          throw configError(
+            'the privacy tables are kept per tenant: name the tenants with --tenant=<uuid> (repeatable)',
+          )
+        throw error
+      }
       return
     }
     for (const tenant of tenants) await runWithTenant(tenant, () => work(tenant))

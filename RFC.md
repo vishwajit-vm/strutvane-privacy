@@ -134,7 +134,7 @@ consent: { purposes: { newsletter: { version: '2026-12', description: 'Product n
 
 ## 8. Retention
 
-Each source may carry a `retention` rule (`days` + `prune(cutoff)`; `tableSource` builds it from `{ column, days, unit }`); `retention.sources.<name>` in config overrides the days (`null` turns a rule off). Built-in rules: finished requests are deleted after `retention.requestsDays` (default 365), ready exports past `expires_at` are deleted from the disk and marked `expired`, unconfirmed erasures past their code's life are cancelled. `node strut privacy:prune [--tenant=<uuid>…]` runs them and is scheduled daily. Under PostgreSQL RLS the runtime role sees only the tenant set for the transaction and 0.4.2 has no way to list tenants (§11), so without `--tenant` the command prunes what the connection can see (everything without tenancy, or on SQLite/MySQL; nothing of any tenant under RLS), like `activity:prune`.
+Each source may carry a `retention` rule (`days` + `prune(cutoff)`; `tableSource` builds it from `{ column, days, unit }`); `retention.sources.<name>` in config overrides the days (`null` turns a rule off). Built-in rules: finished requests are deleted after `retention.requestsDays` (default 365), ready exports past `expires_at` are deleted from the disk and marked `expired`, unconfirmed erasures past their code's life are cancelled. `node strut privacy:prune [--tenant=<uuid>…]` runs them and is scheduled daily. In a tenancy app the privacy tables are per tenant, the ORM refuses them outside a tenant, and 0.4.2 has no way to list tenants (§11), so the commands take `--tenant=<uuid>` (repeatable); without it a tenancy app gets an error naming the flag, and an app without tenancy works on everything.
 
 ## 9. The HTTP API
 
@@ -190,7 +190,7 @@ A request as the API shows it: `{ id, kind, status, requested_by: 'self' | 'admi
 | 3 | No re-authentication seam (auth keeps `passwordConfirmedAt` on its session; the `Actor` doesn't carry it) | the `reauth` mode needs the app to bind `PrivacyReauthToken`; the default is a mailed code | a `RecentAuthentication` token auth binds, or `passwordConfirmedAt` on the actor |
 | 4 | One-time signed URLs are claimed in a per-process store by default (`MemoryUsedSignatureStore`) | single use is a conditional `UPDATE` on the request row (atomic across servers); the signature gives the expiry and binds the link to the request | a database-backed `UsedSignatureStore` (F18) |
 | 5 | No bulk `update`/`delete` on the query builder | claims, erasure and pruning use direct statements with an explicit tenant condition (`unsafeRaw`) | bulk writes with the tenant scope |
-| 6 | No way to list tenants under RLS (also activity-log gap 4) | `privacy:prune` / `privacy:process` need `--tenant` under RLS | a tenant registry / iterator |
+| 6 | No way to list tenants under RLS (also activity-log gap 4) | `privacy:prune`, `privacy:process` and `privacy:audit-verify` need `--tenant` in a tenancy app | a tenant registry / iterator |
 | 7 | `tenantColumn()` internal, `TenantRequiredError` duplicated (activity-log 7, 8; comments 7) | the tenant column is read from the table's schema snapshot; the error matched by name and code | export them |
 | 8 | No user lookup / actor resolver | the confirmation mail reads the email column of the users table as a plain row | an `ActorResolver` token |
 | 9 | The `sync` queue runs delayed jobs immediately | the erasure job checks `scheduled_for` itself; `privacy:process` catches up | `sync` honouring `delay`, or a documented contract |

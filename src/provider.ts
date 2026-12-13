@@ -14,7 +14,8 @@
  *   `boot()`) and `PrivacyToken`.
  * - **Domain events:** emits `privacy.request.changed` and `privacy.consent.changed`.
  * - **Commands and schedule:** `privacy:sources`, `privacy:process` (every 15 minutes),
- *   `privacy:prune` (daily), `privacy:audit-verify`.
+ *   `privacy:prune` (daily), `privacy:audit-verify`. With tenancy on, the two are not scheduled
+ *   (they need `--tenant`): the boot logs how to schedule them per tenant.
  *
  * Failure scenarios:
  * - **Invalid `config/privacy.ts`:** the boot fails naming the setting.
@@ -148,10 +149,13 @@ export class PrivacyServiceProvider extends ServiceProvider {
       (work) => app.run(work),
     ))
       app.addCommand(command)
-    app.addSchedule((schedule) => {
-      schedule.command('privacy:process').everyFifteenMinutes()
-      schedule.command('privacy:prune').daily()
-    })
+    // In a tenancy app the commands need --tenant (0.4.2 can't list tenants, RFC §11 gap 6):
+    // the app schedules them per tenant itself; a schedule without one would only fail.
+    if (!tenancyOn(app))
+      app.addSchedule((schedule) => {
+        schedule.command('privacy:process').everyFifteenMinutes()
+        schedule.command('privacy:prune').daily()
+      })
   }
 
   override boot(app: Application): void {
@@ -164,6 +168,10 @@ export class PrivacyServiceProvider extends ServiceProvider {
         "erasure.confirmation is 'reauth', but nothing is bound to PrivacyReauthToken: bind your re-authentication check in a provider's register(), or use confirmation: 'code'",
       )
     const logger = container.make(LoggerToken).child({ module: 'privacy' })
+    if (tenancyOn(app))
+      logger.info('privacy: schedule privacy:process and privacy:prune per tenant', {
+        hint: "Tenancy is on, so they need --tenant=<uuid>: add schedule.command('privacy:process', ['--tenant=<uuid>']).everyFifteenMinutes() (and privacy:prune daily) for your tenants.",
+      })
     const clock = container.make(ClockToken)
     const now = (): number => clock.now()
     const refs = createPseudonyms(container.make(KeyringToken))
@@ -239,6 +247,13 @@ export class PrivacyServiceProvider extends ServiceProvider {
 }
 
 export default PrivacyServiceProvider
+
+/** Does `config/tenancy.ts` say `enabled: true`? */
+function tenancyOn(app: Application): boolean {
+  const repository = app.configRepository
+  const tenancy: unknown = repository.has('tenancy') ? repository.get('tenancy') : undefined
+  return (tenancy as { readonly enabled?: unknown } | undefined)?.enabled === true
+}
 
 /**
  * The export disk must exist and must not be public: exports are personal data and are only ever

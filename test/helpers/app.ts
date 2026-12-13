@@ -142,7 +142,7 @@ const rolesOf = (user: AuthUser | null): readonly string[] =>
   user === null ? [] : ((user as Actor).roles ?? [])
 
 /** The admin policy: `privacy-admin` may do everything, but never for user `999` (not in the team). */
-export const privacyRequestPolicy: Policy<unknown> & {
+export const privacyRequestPolicy: {
   viewAny(user: AuthUser | null): boolean
   create(user: AuthUser | null, context: { readonly userId: string }): boolean
   cancel(user: AuthUser | null): boolean
@@ -248,6 +248,8 @@ export interface PrivacyAppOptions {
   readonly filesystems?: Readonly<Record<string, unknown>>
   /** Fake the mailer (default `true`). */
   readonly fakeMail?: boolean
+  /** More config files, by key (`queue`, `mail`…). */
+  readonly config?: Readonly<Record<string, Readonly<Record<string, unknown>>>>
 }
 
 /** What {@link privacyApp} returns. */
@@ -349,7 +351,9 @@ export async function privacyApp(options: PrivacyAppOptions = {}): Promise<Priva
         },
         { name: 'test.tenant' },
       )
-      app.make(PolicyRegistryToken).register({ name: 'PrivacyRequest' }, privacyRequestPolicy)
+      app
+        .make(PolicyRegistryToken)
+        .register({ name: 'PrivacyRequest' }, privacyRequestPolicy as unknown as Policy<unknown>)
       if (sources.length > 0) app.make(PrivacyRegistryToken).register(...sources)
     }
   }
@@ -371,6 +375,12 @@ export async function privacyApp(options: PrivacyAppOptions = {}): Promise<Priva
         ? {}
         : { filesystems: defineConfig(() => options.filesystems) }),
       ...(settings === null ? {} : { privacy: defineConfig(() => settings) }),
+      ...Object.fromEntries(
+        Object.entries(options.config ?? {}).map(([key, value]) => [
+          key,
+          defineConfig(() => value),
+        ]),
+      ),
     })
     .withProviders([PrivacyServiceProvider, TestProvider])
     .create()
