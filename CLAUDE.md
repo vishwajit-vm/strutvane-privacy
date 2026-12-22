@@ -8,7 +8,7 @@ Project memory for Claude Code in this repository. Keep it short, accurate and c
 
 ## What this repo is
 
-GDPR tooling for a Strutvane app (catalogue item 24): personal-data **export** (Art. 15/20) and **erasure** (Art. 17) through a **source registry** where the app and other packages declare the personal data they hold, **consent records** (purposes in config, a per-user grant/withdraw history) and **retention** rules with a scheduled prune command. An **add-on**: depends only on `@strutvane/framework` (peer + dev, `^0.4.0`) through its public subpaths, never on another add-on (activity-log, comments… are integrated by the app declaring sources for their tables). Design: `RFC.md` (to be ported to the hub). **Not legal advice**, and the README says so.
+GDPR tooling for a Strutvane app (catalogue item 24): personal-data **export** (Art. 15/20) and **erasure** (Art. 17) through a **source registry** where the app and other packages declare the personal data they hold, **consent records** (purposes in config, a per-user grant/withdraw history) and **retention** rules with a scheduled prune command. An **add-on**: depends only on `@strutvane/framework` (peer `^0.4.0 || ^0.5.0`, dev 0.5.8) through its public subpaths, never on another add-on (activity-log, comments… are integrated by the app declaring sources for their tables). Design: `RFC.md` (to be ported to the hub). **Not legal advice**, and the README says so.
 
 ## Status
 
@@ -44,7 +44,7 @@ GDPR tooling for a Strutvane app (catalogue item 24): personal-data **export** (
 - Time columns are `requested_at`, `finished_at`… (epoch ms): `created_at` / `deleted_at` would switch on the ORM's timestamp and soft-delete handling.
 - State changes go through `PrivacyStore.transition` (a conditional `UPDATE`), never `save()`: claims must be atomic, and ORM saves would put the code hash into model events.
 - The `sync` queue runs delayed jobs at once: jobs check `scheduled_for` themselves and `privacy:process` catches up. Never run an erasure before it is due.
-- In a tenancy app the commands need `--tenant` (0.4.2 can't list tenants) and are not scheduled automatically.
+- In a tenancy app the commands need `--tenant` (the framework, 0.4.2 to 0.5.8, can't list tenants) and are not scheduled automatically.
 - Python edits on Windows write CRLF: run `biome check --write` after scripted edits.
 
 ## Boundaries (non-negotiable)

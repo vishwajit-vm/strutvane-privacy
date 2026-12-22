@@ -40,7 +40,11 @@ async function count(fx: PrivacyApp, table: string, tenant?: string): Promise<nu
   return Number(result.rows[0]?.['n'])
 }
 
-describe('row-level security (PGlite, runtime role)', () => {
+// Each test boots PGlite (real PostgreSQL in WebAssembly), migrates as the owner and runs a whole
+// flow as a non-owner role. On a loaded machine (a shared laptop, a busy CI runner) that went past
+// the suite's 30 s default (31.7 s once on framework 0.5.8), so these get more time. The longer
+// timeout is for load, not for a slow code path.
+describe('row-level security (PGlite, runtime role)', { timeout: 120_000 }, () => {
   it('exports, downloads, consents and erases per tenant under RLS', async () => {
     const fx = await rlsApp({
       erasure: { coolingOffHours: 0 },
