@@ -34,12 +34,7 @@ export class SourceDataError extends Error {
  * const value: PlainData = { name: 'Ada', tags: ['a'] }
  */
 export type PlainData =
-  | null
-  | boolean
-  | number
-  | string
-  | readonly PlainData[]
-  | { readonly [key: string]: PlainData }
+  null | boolean | number | string | readonly PlainData[] | { readonly [key: string]: PlainData }
 
 /**
  * A plain-data copy of `value` (see the module docs).
