@@ -27,8 +27,7 @@ export type LimitKind = 'requests' | 'consents'
  * const result: LimitResult = { ok: false, retryAfter: 42 }
  */
 export type LimitResult =
-  | { readonly ok: true }
-  | { readonly ok: false; readonly retryAfter: number }
+  { readonly ok: true } | { readonly ok: false; readonly retryAfter: number }
 
 /**
  * A rate limiter over per-window budgets.
