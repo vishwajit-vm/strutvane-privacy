@@ -6,6 +6,7 @@
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { EncrypterToken, KeyringToken } from '@strutvane/framework'
 import { describe, expect, it } from 'vitest'
 import { EXPORT_FORMAT } from '../src/exporter.ts'
 import { definePrivacySource } from '../src/source.ts'
@@ -54,8 +55,30 @@ describe('exports', () => {
     const files = storedFiles(fx)
     expect(files).toHaveLength(1)
     const raw = readFileSync(join(fx.basePath, 'storage', 'app', files[0] ?? ''), 'utf8')
-    expect(raw).not.toContain('Ada')
-    expect(raw.startsWith('sv1.')).toBe(true)
+    // The file is exactly the framework encrypter's envelope `sv1.<key id>.<base64url(iv|tag|ct)>`.
+    // The ciphertext is random, so it is never searched for short plain strings (a random
+    // base64url body can contain "Ada" by chance); the envelope is checked instead.
+    expect(raw).toMatch(/^sv1\.[^.]+\.[A-Za-z0-9_-]+$/)
+    const [, keyId, body] = raw.split('.')
+    // The only readable part besides the prefix is the key id: the app's current key, nothing else.
+    expect(keyId).toBe(fx.app.make(KeyringToken).current.id)
+    // The decoded body is iv + tag + ciphertext (12 + 16 + plain length, GCM adds no padding)…
+    const sealed = Buffer.from(body ?? '', 'base64url')
+    const encrypter = fx.app.make(EncrypterToken)
+    const plain = encrypter.decryptString(raw, { purpose: 'privacy-export:1' })
+    expect(sealed.length).toBe(12 + 16 + Buffer.byteLength(plain, 'utf8'))
+    // …and does not hold the plain text: long, distinctive values only, so a chance match in
+    // random bytes is impossible in practice (about 2^-120 per position).
+    for (const value of ['ada@example.com', 'Ada private note'])
+      expect(sealed.includes(Buffer.from(value, 'utf8'))).toBe(false)
+    // Decrypting with the right key and purpose gives the subject's document back.
+    expect(JSON.parse(plain)).toMatchObject({
+      format: EXPORT_FORMAT,
+      subject: { type: 'user', id: '1' },
+      sources: { account: { data: [{ id: 1, name: 'Ada', email: 'ada@example.com' }] } },
+    })
+    // It is bound to this request: another request's purpose doesn't open it.
+    expect(() => encrypter.decryptString(raw, { purpose: 'privacy-export:2' })).toThrow()
 
     const response = await fx.call('GET', String(url), { actor: ADA })
     expect(response.status).toBe(200)

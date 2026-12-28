@@ -3,6 +3,7 @@
  * tampering (an edited, deleted or reordered row, a rewritten hash without the key) is found, also
  * through `privacy:audit-verify` (exit code 3).
  */
+import { KeyringToken } from '@strutvane/framework'
 import { runWithoutTenant, sql, unsafeRaw } from '@strutvane/framework/database'
 import { describe, expect, it } from 'vitest'
 import { AuditChain } from '../src/audit.ts'
@@ -55,12 +56,26 @@ describe('the audit chain', () => {
       'request.cancelled',
     ])
     expect(rows.map((row) => Number(row['seq']))).toEqual([1, 2, 3, 4, 5])
-    const text = JSON.stringify(rows)
+    expect(Object.keys(rows[0] ?? {})).not.toContain('user_id')
+    // The keyed columns are random-looking base64url / hex: they are checked by value, never
+    // searched for short plain strings (a pseudonym can contain "Ada" by chance).
+    const ref = fx.service().privacyRef('user', '1')
+    for (const row of rows) {
+      expect(row['subject_ref']).toBe(ref)
+      // The subject acted on their own requests; background steps have no actor.
+      expect([ref, null]).toContain(row['actor_ref'])
+      expect(row['key_id']).toBe(fx.app.make(KeyringToken).current.id)
+      expect(String(row['hash'])).toMatch(/^[0-9a-f]{64}$/)
+      expect(String(row['prev_hash'])).toMatch(/^[0-9a-f]*$/)
+    }
+    expect(ref).toMatch(/^p1_[A-Za-z0-9_-]{43}$/)
+    // Every other column is plain text written by the package: no personal data in any of it.
+    const keyed = new Set(['subject_ref', 'actor_ref', 'key_id', 'hash', 'prev_hash'])
+    const text = JSON.stringify(
+      rows.map((row) => Object.entries(row).filter(([column]) => !keyed.has(column))),
+    )
     for (const personal of ['Ada', 'ada@example.com', 'private note', 'user:1'])
       expect(text).not.toContain(personal)
-    expect(Object.keys(rows[0] ?? {})).not.toContain('user_id')
-    const ref = fx.service().privacyRef('user', '1')
-    expect(rows.every((row) => row['subject_ref'] === ref)).toBe(true)
     const verified = await fx.inApp(() => fx.service().verifyAudit())
     expect(verified).toEqual({ ok: true, rows: 5, head: { seq: 5, hash: rows[4]?.['hash'] } })
     const result = await verifyCommand(fx).run({ flags: {}, out })
