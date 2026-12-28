@@ -1,0 +1,195 @@
+{
+  "name": "@strutvane/privacy",
+  "version": "0.0.0",
+  "description": "GDPR tools for a Strutvane app: personal-data export and erasure through a source registry, consent records and retention, tenant-scoped and deny by default. Not legal advice.",
+  "keywords": [
+    "strutvane",
+    "privacy",
+    "gdpr",
+    "data-export",
+    "erasure",
+    "consent",
+    "retention"
+  ],
+  "homepage": "https://github.com/vishwajit-vm/strutvane-privacy#readme",
+  "bugs": {
+    "url": "https://github.com/vishwajit-vm/strutvane-privacy/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vishwajit-vm/strutvane-privacy.git"
+  },
+  "license": "MIT",
+  "author": "Vishwajit Mall",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "default": "./dist/index.mjs"
+    },
+    "./provider": {
+      "types": "./dist/provider.d.mts",
+      "default": "./dist/provider.mjs"
+    },
+    "./installer": {
+      "types": "./dist/installer.d.mts",
+      "default": "./dist/installer.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=24.3"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "npm",
+      "version": ">=11.19.0",
+      "onFail": "error"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "build": "tsdown",
+    "ci": "biome check . && tsc --noEmit && vitest run --coverage && tsdown",
+    "changeset": "changeset",
+    "version-packages": "changeset version",
+    "release": "changeset publish",
+    "test:perf": "vitest run --config vitest.perf.config.ts"
+  },
+  "peerDependencies": {
+    "@strutvane/framework": "^0.4.0 || ^0.5.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.7",
+    "@changesets/cli": "3.0.3",
+    "@electric-sql/pglite": "0.5.16",
+    "@strutvane/framework": "0.5.8",
+    "@types/node": "24.19.2",
+    "@vitest/coverage-v8": "5.1.0",
+    "fast-check": "4.10.2",
+    "tsdown": "0.23.7",
+    "typescript": "6.0.3",
+    "vitest": "5.1.0"
+  },
+  "strutvane": {
+    "manifestVersion": 1,
+    "id": "privacy",
+    "displayName": "Privacy",
+    "description": "Personal-data export and erasure, consent records and retention (GDPR tooling)",
+    "category": "back-office",
+    "tags": [
+      "privacy",
+      "gdpr",
+      "consent",
+      "retention"
+    ],
+    "kind": "package",
+    "docs": "https://github.com/vishwajit-vm/strutvane-privacy#readme",
+    "framework": "^0.4.0 || ^0.5.0",
+    "compat": "^0.4.0 || ^0.5.0",
+    "installer": "./dist/installer.mjs",
+    "installs": {
+      "config": [
+        "config/privacy.ts"
+      ],
+      "env": [
+        {
+          "key": "PRIVACY_ENABLED",
+          "description": "Serve the privacy API (export, erasure, consent) and run its jobs",
+          "secret": false
+        },
+        {
+          "key": "PRIVACY_EXPORT_DISK",
+          "description": "The private storage disk exports are written to (never a public disk)",
+          "secret": false
+        },
+        {
+          "key": "PRIVACY_COOLING_OFF_HOURS",
+          "description": "Hours between a confirmed erasure and the erasure itself (cancellable meanwhile)",
+          "secret": false
+        }
+      ],
+      "migrations": [
+        "create_privacy_tables"
+      ],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/privacy/requests"
+        },
+        {
+          "method": "POST",
+          "path": "/api/privacy/requests"
+        },
+        {
+          "method": "GET",
+          "path": "/api/privacy/requests/{id}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/privacy/requests/{id}/confirm"
+        },
+        {
+          "method": "POST",
+          "path": "/api/privacy/requests/{id}/cancel"
+        },
+        {
+          "method": "GET",
+          "path": "/api/privacy/requests/{id}/download"
+        },
+        {
+          "method": "GET",
+          "path": "/api/privacy/consents"
+        },
+        {
+          "method": "PUT",
+          "path": "/api/privacy/consents/{purpose}"
+        },
+        {
+          "method": "GET",
+          "path": "/api/privacy/admin/requests"
+        },
+        {
+          "method": "POST",
+          "path": "/api/privacy/admin/requests"
+        },
+        {
+          "method": "GET",
+          "path": "/api/privacy/admin/requests/{id}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/privacy/admin/requests/{id}/confirm"
+        },
+        {
+          "method": "POST",
+          "path": "/api/privacy/admin/requests/{id}/cancel"
+        }
+      ],
+      "providers": [
+        "@strutvane/privacy/provider"
+      ]
+    }
+  },
+  "allowScripts": {
+    "esbuild@0.18.20": true,
+    "esbuild@0.25.12": true,
+    "esbuild@0.28.2": true,
+    "fsevents@2.3.3": false
+  }
+}
