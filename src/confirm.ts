@@ -6,8 +6,9 @@
  *   easy to type and has no look-alike letters) is mailed to the acting user; only its SHA-256 is
  *   stored, it expires, and the number of wrong tries is capped. A hijacked session can't erase an
  *   account without the mailbox.
- * - **`reauth` mode:** the app binds {@link PrivacyReauthToken} with its own check (for example
- *   `@strutvane/auth`'s recent password confirmation); only a literal `true` confirms.
+ * - **`reauth` mode:** the app binds {@link PrivacyReauthToken} with its own check (for example,
+ *   when the user last confirmed their password); only a literal `true` confirms. This package
+ *   ships no check: an add-on never imports another add-on, so it can't read auth's session.
  *
  * @module
  */
@@ -31,7 +32,8 @@ export const CODE_LENGTH = 10
  * The app's re-authentication check, for `erasure.confirmation: 'reauth'`.
  *
  * @example
- * app.container.value(PrivacyReauthToken, { recentlyAuthenticated: async (ctx) => passwordConfirmedWithin(ctx, 15) })
+ * // myReauthCheck is the app's own function: this package ships none.
+ * app.container.value(PrivacyReauthToken, { recentlyAuthenticated: (ctx) => myReauthCheck(ctx) })
  */
 export interface PrivacyReauth {
   /** Did the user of this request re-authenticate recently? Only a literal `true` counts. */

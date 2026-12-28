@@ -113,10 +113,18 @@ Instead of a mailed code, the app can confirm with its own "signed in again rece
 ```ts
 // config/privacy.ts: erasure: { confirmation: 'reauth' }
 // a provider's register():
-app.container.value(PrivacyReauthToken, { recentlyAuthenticated: (ctx) => passwordConfirmedWithin(ctx, 15) })
+import { type PrivacyReauth, PrivacyReauthToken } from '@strutvane/privacy'
+
+const reauth: PrivacyReauth = {
+  // ctx is the request's HttpContext. Answer true only if its user re-authenticated recently.
+  async recentlyAuthenticated(ctx) {
+    return myReauthCheck(ctx, { withinMinutes: 15 }) // your app's own check
+  },
+}
+app.container.value(PrivacyReauthToken, reauth)
 ```
 
-With `reauth` and nothing bound, the boot fails.
+`@strutvane/privacy` doesn't ship the check itself: an add-on never imports another add-on, so it can't read `@strutvane/auth`'s session. `myReauthCheck` stands for your app's own function. Only a literal `true` confirms; any other answer, or a check that throws, refuses with `privacy_reauth_required`. With `reauth` and nothing bound, the boot fails.
 
 ## 4. Consent
 
