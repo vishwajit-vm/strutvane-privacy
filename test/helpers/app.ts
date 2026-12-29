@@ -178,6 +178,15 @@ ${tenancy ? '      t.tenant()\n' : ''}      t.string('user_id')
 })
 `
 
+/**
+ * How long one migration replay may take in these tests. The framework's default is 10 s
+ * (`DEFAULT_SANDBOX_TIMEOUT_MS`), which a fully loaded machine (several repos' gates running at
+ * once) sometimes exceeds just starting the sandboxed Node process, failing the suite with
+ * `SandboxError: Replaying the migrations took longer than 10000 ms`. Allow more, but stay under
+ * the 30 s test timeout (vitest.config.ts) so a real hang still reports the replay error.
+ */
+const REPLAY_TIMEOUT_MS = 25_000
+
 type Replay = Awaited<ReturnType<typeof replayInSandbox>>
 const replays = new Map<boolean, Promise<Replay>>()
 
@@ -197,7 +206,7 @@ function replayFor(tenancy: boolean): Promise<Replay> {
         }),
       )
       try {
-        return await replayInSandbox(dir)
+        return await replayInSandbox(dir, { timeoutMs: REPLAY_TIMEOUT_MS })
       } finally {
         rmSync(dir, { recursive: true, force: true })
       }
