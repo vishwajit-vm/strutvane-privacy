@@ -1,5 +1,9 @@
 # @strutvane/privacy
 
+[![npm](https://img.shields.io/npm/v/@strutvane/privacy)](https://www.npmjs.com/package/@strutvane/privacy)
+
+**npm:** [`@strutvane/privacy`](https://www.npmjs.com/package/@strutvane/privacy) · **Changelog:** [CHANGELOG.md](CHANGELOG.md) · **Docs:** [strutvane-docs.vercel.app](https://strutvane-docs.vercel.app/)
+
 GDPR tooling for a [Strutvane](https://github.com/vishwajit-vm/strutvane) app: people can download a copy of their personal data, ask for its erasure, and grant or withdraw consent; you declare where personal data lives and how long it is kept. Tenant-scoped, deny by default, and nothing personal in its own audit trail.
 
 > **Not legal advice.** This package gives an app the mechanics that data-protection laws (the EU GDPR, the UK GDPR, India's DPDP Act and others like them) expect: access and portability, erasure, consent records, retention. Whether your app complies depends on what you declare as personal data, the lawful bases you rely on, how long you keep data and why, and your own processes. Ask a lawyer about those; this package can't decide them for you.
