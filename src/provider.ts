@@ -49,7 +49,7 @@ import {
 import type { Logger } from '@strutvane/framework/contracts'
 import { ClockToken, EventBusToken, LoggerToken } from '@strutvane/framework/core'
 import { currentTenant } from '@strutvane/framework/database'
-import { defineJob, QueueManagerToken } from '@strutvane/framework/queue'
+import { type DispatchOptions, defineJob, QueueManagerToken } from '@strutvane/framework/queue'
 import { AuditChain } from './audit.ts'
 import { builtinSources } from './builtins.ts'
 import { privacyCommands } from './commands.ts'
@@ -213,16 +213,17 @@ export class PrivacyServiceProvider extends ServiceProvider {
       queue.jobs.register(exportJob)
       queue.jobs.register(eraseJob)
     }
+    // Queued only after the caller's transaction commits (A-19). In a teams app the request runs
+    // in a tenant transaction, and the default sync queue ran the job at once, in its own tenant
+    // transaction on another pooled connection: it could not see the uncommitted `pending` row,
+    // its claim found nothing, and the export stayed pending forever. Outside a transaction the
+    // job is pushed at once, as before.
     const jobs: PrivacyJobs = {
       async export(id, delay) {
-        await (delay > 0
-          ? exportJob.with({ id }).delay(delay).dispatch()
-          : exportJob.dispatch({ id }))
+        await exportJob.dispatch({ id }, afterCommit(delay))
       },
       async erase(id, delay) {
-        await (delay > 0
-          ? eraseJob.with({ id }).delay(delay).dispatch()
-          : eraseJob.dispatch({ id }))
+        await eraseJob.dispatch({ id }, afterCommit(delay))
       },
     }
     const service = new PrivacyService({
@@ -322,4 +323,9 @@ function warnIfLogMailer(app: Application, settings: PrivacySettings, logger: Lo
   } catch (error) {
     logger.warn('privacy: the mailer for confirmation codes is not usable', errorFieldsOf(error))
   }
+}
+
+/** Dispatch options: after the current transaction commits, with an optional delay (seconds). */
+function afterCommit(delay: number): DispatchOptions {
+  return delay > 0 ? { afterCommit: true, delay } : { afterCommit: true }
 }
