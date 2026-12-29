@@ -3,7 +3,7 @@
  * refused, duplicate names are refused, every erase strategy on a real table (SQLite and PGlite),
  * retention by every time unit, and the plain-data rules (fuzzed with fast-check).
  */
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { SourceDataError, toPlainData } from '../src/json.ts'
 import { definePrivacySource, PrivacyRegistry } from '../src/source.ts'
@@ -388,8 +388,8 @@ describe('toPlainData', () => {
     expect(JSON.parse(JSON.stringify(copy))).toEqual({ ['__proto__']: { polluted: true }, a: 1 })
   })
 
-  it('round-trips any JSON value (fuzzed)', () => {
-    fc.assert(
+  it('round-trips any JSON value (fuzzed)', async () => {
+    await fc.assert(
       fc.property(fc.jsonValue(), (value) => {
         const copy = toPlainData(value)
         expect(JSON.parse(JSON.stringify(copy))).toEqual(JSON.parse(JSON.stringify(value)))
@@ -398,8 +398,8 @@ describe('toPlainData', () => {
     )
   })
 
-  it('never throws anything but SourceDataError (fuzzed)', () => {
-    fc.assert(
+  it('never throws anything but SourceDataError (fuzzed)', async () => {
+    await fc.assert(
       fc.property(
         fc.anything({
           withMap: true,
