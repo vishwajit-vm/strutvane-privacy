@@ -2,7 +2,7 @@
  * `config/privacy.ts` checks: defaults, every refusal names its setting, and the confirmation-code
  * helpers and the catalog.
  */
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import {
   CODE_LENGTH,
@@ -133,9 +133,9 @@ describe('confirmation codes', () => {
     expect(codeHash(Buffer.alloc(32, 8), '5', code)).not.toBe(stored)
   })
 
-  it('never match a random guess (fuzzed)', () => {
+  it('never match a random guess (fuzzed)', async () => {
     const stored = codeHash(KEY, '5', newCode())
-    fc.assert(
+    await fc.assert(
       fc.property(fc.string({ maxLength: 80 }), (guess) => {
         expect(typeof codeMatches(KEY, '5', guess, stored)).toBe('boolean')
       }),
