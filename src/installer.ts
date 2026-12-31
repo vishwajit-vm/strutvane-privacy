@@ -8,7 +8,9 @@
  *    (never overwriting yours);
  * 2. writes the `create_privacy_tables` migration (fixed name: installing twice never makes a
  *    second copy), with the tenant column when the app has tenancy (`--tenancy` /
- *    `--no-tenancy`, else `config/tenancy.ts` saying `enabled: true`);
+ *    `--no-tenancy`, else `config/tenancy.ts`, quoted keys or not: `install/tenancy.ts`). An unclear
+ *    setting, or an existing migration that disagrees with it, stops the install before anything
+ *    is written, with the steps to fix it;
  * 3. adds `PRIVACY_ENABLED`, `PRIVACY_EXPORT_DISK` and `PRIVACY_COOLING_OFF_HOURS` to `.env` and
  *    `.env.example`;
  * 4. lists `PrivacyServiceProvider` and the app's `PrivacySourcesProvider` in
@@ -36,6 +38,7 @@ import {
   SOURCES_PATH,
   SOURCES_SOURCE,
 } from './install/stubs.ts'
+import { planTenancy } from './install/tenancy.ts'
 
 const ENV_KEYS = ['PRIVACY_ENABLED', 'PRIVACY_EXPORT_DISK', 'PRIVACY_COOLING_OFF_HOURS'] as const
 const PROVIDER = { specifier: '@strutvane/privacy/provider', name: 'PrivacyServiceProvider' }
@@ -55,17 +58,23 @@ export const installer: DevkitInstaller = {
   name: '@strutvane/privacy',
   description: 'Privacy: config, admin policy, sources provider, privacy migration and provider',
   async install(ctx: DevkitInstallContext): Promise<void> {
+    // First, before anything is written: an unclear tenancy setting or a migration that
+    // disagrees with it stops the install (A-15, A-16).
+    const { tenancy, column, keep } = await planTenancy(ctx, {
+      migrationPath: MIGRATION_PATH,
+      command: 'install:privacy',
+    })
     await writeOnce(ctx, CONFIG_PATH, CONFIG_SOURCE)
     await writeOnce(ctx, POLICY_PATH, POLICY_SOURCE)
     await writeOnce(ctx, SOURCES_PATH, SOURCES_SOURCE)
-    if (!(await ctx.fs.exists(MIGRATION_PATH))) {
-      const { tenancy, column } = await tenancyOf(ctx)
-      await ctx.fs.write(MIGRATION_PATH, migrationSource(tenancy, column))
-      if (tenancy)
-        ctx.log.info(
-          'Tenancy is on: the privacy tables get a tenant column (and row-level security on PostgreSQL).',
-        )
-    }
+    if (keep)
+      ctx.log.info(`${MIGRATION_PATH} exists and matches the tenancy setting; kept as it is.`)
+    else await ctx.fs.write(MIGRATION_PATH, migrationSource(tenancy, column))
+    ctx.log.info(
+      tenancy
+        ? `Tenancy is on: the privacy tables get the tenant column ${column} (and row-level security on PostgreSQL).`
+        : 'Tenancy is off: the privacy tables are shared by the whole app. If the app has teams, run install:privacy --tenancy before migrating.',
+    )
     await ctx.env.add('Privacy (@strutvane/privacy)', [
       {
         key: 'PRIVACY_ENABLED',
@@ -113,25 +122,4 @@ export default installer
 async function writeOnce(ctx: DevkitInstallContext, path: string, source: string): Promise<void> {
   if (await ctx.fs.exists(path)) ctx.log.info(`${path} exists; kept as it is.`)
   else await ctx.fs.write(path, source)
-}
-
-/**
- * Does the app use tenancy, and with which column? An explicit answer (`--tenancy` /
- * `--no-tenancy`) wins; otherwise `config/tenancy.ts` (plain data in the skeleton) saying
- * `enabled: true`, and its `column` (default `tenant_id`).
- */
-async function tenancyOf(
-  ctx: DevkitInstallContext,
-): Promise<{ readonly tenancy: boolean; readonly column: string }> {
-  const exists = await ctx.fs.exists('config/tenancy.ts')
-  // Comments first: the skeleton's own comment mentions enabled: true in prose.
-  const code = exists
-    ? (await ctx.fs.read('config/tenancy.ts'))
-        .replace(/\/\*[\s\S]*?\*\//g, '')
-        .replace(/(^|[^:'"])\/\/.*$/gm, '$1')
-    : ''
-  const column = /\bcolumn\s*:\s*['"]([a-z][a-z0-9_]{0,62})['"]/.exec(code)?.[1] ?? 'tenant_id'
-  const answer = ctx.answers['tenancy']
-  const tenancy = typeof answer === 'boolean' ? answer : /\benabled\s*:\s*true\b/.test(code)
-  return { tenancy, column }
 }

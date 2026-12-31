@@ -1,5 +1,14 @@
 # @strutvane/privacy
 
+## 0.1.1
+
+### Patch Changes
+
+- 5e82194: `node strut privacy:sources`, `privacy:process`, `privacy:prune` and `privacy:audit-verify` no longer answer "Unknown command", and the scheduled `privacy:process` and `privacy:prune` now run. The CLI only finds package commands through `strutvane.commands` in package.json, which was missing. The package now ships that module; each command boots the app it runs in and shuts it down afterwards, and says how to switch privacy on when it is off. A test compares the commands with every one the README, the code and the schedule name, so they can't drift apart again.
+- a4e2e76: README and TSDoc: the `reauth` confirmation example called `passwordConfirmedWithin`, a function that exists in no Strutvane package. It now shows the real API, a `PrivacyReauth` object (`recentlyAuthenticated(ctx)`) bound to `PrivacyReauthToken`, and says that the check itself is the app's own: an add-on can't read `@strutvane/auth`'s session.
+- bcf0981: A confirmed export no longer stays "pending" forever in a teams app. The export and erasure jobs are now queued after the request's database transaction commits. Before, the default `sync` queue ran the job at once, in a separate tenant transaction that could not yet see the confirmed request, so the job found nothing to do and nothing was queued. Outside a transaction, jobs are queued at once, as before.
+- 3d579f5: `install:privacy` now reads `config/tenancy.ts` as create-strutvane writes it for a teams app (`"enabled": true`, quoted keys), as well as plain keys, ignoring comments. Before, it wrote tables without a tenant column, and every privacy request then answered 503. When the setting can't be read as a plain `true` or `false`, the install stops and asks for `--tenancy` or `--no-tenancy` instead of guessing. Running the install again (for example with `--tenancy`) no longer keeps a migration that disagrees with the tenancy setting and reports "0 file(s) changed": it stops before changing anything and says how to fix it, including how to roll the migration back when it has already run.
+
 ## 0.1.0
 
 ### Minor Changes

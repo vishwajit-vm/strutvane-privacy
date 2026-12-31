@@ -32,8 +32,9 @@ GDPR tooling for a Strutvane app (catalogue item 24): personal-data **export** (
 | `src/service.ts` | every operation with its checks; background runs, retries, prune |
 | `src/http/*` | strict body reader, handlers, RFC 9457 responses with HTML-inert JSON |
 | `src/commands.ts` | `privacy:sources`, `privacy:process`, `privacy:prune`, `privacy:audit-verify` |
+| `src/cli.ts` | the `strutvane.commands` module: the same commands, each booting the app, so `node strut` finds them (A-14) |
 | `src/provider.ts` | routes (`api` group), jobs on the framework queue, bindings, schedule |
-| `src/installer.ts`, `src/install/*` | `node strut install:privacy` |
+| `src/installer.ts`, `src/install/*` | `node strut install:privacy`; `install/tenancy.ts` reads `config/tenancy.ts` (quoted keys or not) and refuses a migration that disagrees (A-15/A-16; moves to framework#151) |
 
 ## Commands
 
