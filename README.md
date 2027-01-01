@@ -11,7 +11,7 @@ GDPR tooling for a [Strutvane](https://github.com/vishwajit-vm/strutvane) app: p
 | | |
 |---|---|
 | Package | `@strutvane/privacy` (0.1.0 on npm) |
-| Needs | `@strutvane/framework` `^0.4.0 || ^0.5.0 || ^0.6.0` (peer; tested on 0.5.8) |
+| Needs | `@strutvane/framework` `^0.4.0 || ^0.5.0 || ^0.6.0 || ^0.7.0` (peer; tested on 0.5.8) |
 | Design | [`RFC.md`](./RFC.md) (threat model in §14) |
 | License | MIT © Vishwajit Mall |
 
