@@ -109,7 +109,9 @@ describe('row-level security (PGlite, runtime role)', { timeout: 120_000 }, () =
       body: { granted: true },
     })
     for (const table of ['privacy_requests', 'privacy_consents', 'privacy_audit']) {
-      expect(await count(fx, table)).toBe(0)
+      // RLS would show the runtime role no rows without a tenant, so framework 0.8 refuses the
+      // statement instead of answering 0 (framework#188).
+      await expect(count(fx, table)).rejects.toMatchObject({ code: 'tenant_bypass_blocked_by_rls' })
       expect(await count(fx, table, TENANT_B)).toBe(0)
       expect(await count(fx, table, TENANT_A)).toBeGreaterThan(0)
     }
