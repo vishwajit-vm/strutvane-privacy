@@ -23,6 +23,7 @@ GDPR tooling for a Strutvane app (catalogue item 24): personal-data **export** (
 | `src/source.ts` | `definePrivacySource`, `PrivacyRegistry`, `PrivacyRegistryToken` (a source must say what erasure does) |
 | `src/table-source.ts` | `tableSource`: ORM reads, direct `DELETE`/`UPDATE` for erasure and retention (no model events) |
 | `src/builtins.ts` | the package's own sources (`privacy.consents`, `privacy.requests`) |
+| `src/hooks.ts` | `privacy.collect` / `privacy.erase` hooks and the `privacy.packages` source: how another package (auth) exports and erases its rows without importing this one (#30) |
 | `src/json.ts` | `toPlainData`: what a source returns, checked like input |
 | `src/exporter.ts`, `src/eraser.ts` | running the sources for an export (fail closed) and an erasure (partial reported) |
 | `src/files.ts` | encrypted export files on the private disk; keys of our own only |
@@ -50,7 +51,7 @@ GDPR tooling for a Strutvane app (catalogue item 24): personal-data **export** (
 
 ## Boundaries (non-negotiable)
 
-- Add-ons never import each other: integration with activity-log, comments and others happens through sources the app (or that package) registers on `PrivacyRegistryToken`.
+- Add-ons never import each other: integration with activity-log, comments and others happens through sources the app registers on `PrivacyRegistryToken`, or through the `privacy.collect` / `privacy.erase` hooks the package handles itself (it can't reach the token without importing us).
 - An export only ever holds the subject's own data; a download is for the subject only, once, through a short-lived signed link.
 - Erasure is irreversible: confirmation (mailed code or the app's re-authentication check) and a cooling-off period come first; the audit chain never holds personal data.
 - Never log database error messages or source data (they can quote personal data): names and codes only.

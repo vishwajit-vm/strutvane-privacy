@@ -100,6 +100,7 @@ describe('exports', () => {
       'notes',
       'privacy.consents',
       'privacy.requests',
+      'privacy.packages',
       'account',
     ])
     expect(sources['privacy.requests']).toMatchObject({ retained: expect.any(String) })

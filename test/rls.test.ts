@@ -154,9 +154,25 @@ describe('row-level security (PGlite, runtime role)', { timeout: 120_000 }, () =
       run(ctx: unknown): Promise<{ data: { erasures: number } }>
     }
     const lines: string[] = []
-    const out = { success: (line: string) => lines.push(line) }
-    // Without a tenant, the tenant tables are refused, with the fix in the message.
-    await expect(process.run({ flags: {}, out })).rejects.toThrow(/--tenant=<uuid>/)
+    const out = {
+      success: (line: string) => lines.push(line),
+      warn: (line: string) => lines.push(line),
+    }
+    // Without a tenant, the tenant tables are refused: a usage error (exit 2) with the fix in the
+    // message, for every command that works per tenant, never "Unexpected error … report the
+    // bug" (#30).
+    // (privacy:prune without a tenant covers the global sources only, by design.)
+    for (const name of ['privacy:process', 'privacy:audit-verify']) {
+      const command = fx.app.commands.find((c) => c.name === name) as unknown as {
+        run(ctx: unknown): Promise<unknown>
+      }
+      expect(await command.run({ flags: {}, out })).toEqual({
+        data: { code: 'tenant_required' },
+        exitCode: 2,
+      })
+      expect(lines.at(-1)).toMatch(/--tenant=<uuid> \(repeatable\)/)
+      expect(lines.at(-1)).not.toMatch(/report the bug/)
+    }
     expect((await process.run({ flags: { tenant: [TENANT_A] }, out })).data.erasures).toBe(1)
     expect(await count(fx, 'notes', TENANT_A)).toBe(1)
     expect(lines.at(-1)).toBe('Finished 0 export(s) and 1 erasure(s).')

@@ -221,6 +221,8 @@ describe('erasure: cooling-off and the run', () => {
         strategy: 'retain',
         reason: expect.any(String),
       },
+      // No package handles the privacy.erase hook in this app: nothing to remove.
+      { name: 'privacy.packages', status: 'erased', strategy: 'delete', count: 0 },
       { name: 'account', status: 'erased', strategy: 'delete', count: 1 },
     ])
     // Running it again is a no-op.

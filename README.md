@@ -67,9 +67,15 @@ app.make(PrivacyRegistryToken).register(
 | Erase strategy | What happens |
 |---|---|
 | `delete` | the rows are deleted |
-| `anonymise` | `set` replaces the personal columns with fixed values; the row stays, unlinkable |
+| `anonymise` | the columns in `set` get the fixed values you give; the row stays, and **every column not in `set` keeps its value** |
 | `pseudonymise` | the listed `columns` get the user's keyed pseudonym (`user.ref`): rows stay linkable to each other, not to the person |
-| `retain` | kept, with the reason you give |
+| `retain` | kept as it is, user id included, with the reason you give |
+
+**What erasure leaves behind is what your sources say, column by column.** Nothing is guessed, in either direction:
+
+- `anonymise` changes only the columns in `set`. A `patients` row anonymised with `set: { name: '[erased]', phone: null, user_id: null }` still has its `sex`, `blood_group` and `date_of_birth`. Put every column that describes the person in `set`, including ones that identify them only in combination (birth date, postcode, a rare diagnosis), or use `delete`.
+- **Rows in other tables that point at the person keep that pointer** unless they have a source of their own. If `encounters.patient_user_id` holds the user's id, deleting the `users` row doesn't change it: the id now points nowhere in your database, but backups, logs and other systems can still join on it. For rows you must keep, prefer `pseudonymise` on the id columns (`columns: ['patient_user_id']`) over `retain`: the rows stay, linked to each other but no longer to the person's id. Use `retain` only for data you must keep exactly as it is, and say why.
+- The difference matters legally: pseudonymised data (linkable again by whoever holds the key or the other records) is still personal data under the GDPR; only data that can no longer be linked to the person is anonymous. This package can't judge which yours is. Not legal advice.
 
 `node strut privacy:sources` lists what is registered (your inventory). A source without an erase rule is refused when it is defined.
 
@@ -80,7 +86,48 @@ app.make(PrivacyRegistryToken).register(
 
 ### Other Strutvane packages
 
-Packages never import each other, so you (or the package) declare their tables:
+Packages never import each other, so a package can't register a source here itself. There are two ways its data is covered:
+
+**1. The package handles the privacy hooks** (integration map §4, hooks). Every export and erasure runs the built-in source `privacy.packages` (global, order 990, just before the `account` source), which runs two hooks on the framework's hook registry (`HooksToken`), by name:
+
+- `privacy.collect`: a handler adds its section to `data` (one key per package) for the export;
+- `privacy.erase`: a handler erases the person's rows on the `db` connection it is given (inside the source's transaction) and adds how many went to `removed`. A handler that throws rolls its writes back and makes the erasure partial (retried, never "completed"). Handlers must be idempotent.
+
+```ts
+import { HooksToken } from '@strutvane/framework/core'
+import type { PrivacyErasePayload } from '@strutvane/privacy' // types only; a package can copy the shape instead
+
+app.make(HooksToken).on('privacy.erase', async (raw) => {
+  const payload = raw as PrivacyErasePayload
+  const removed = await deleteMyRows(payload.db, payload.subject.id)
+  return { ...payload, removed: payload.removed + removed }
+}, { name: 'my-package.privacyErase' })
+```
+
+The hooks run only for a user's own request (the source is global), like the `account` source. With no handler, `privacy.packages` reports `erased` with a count of 0.
+
+**2. You declare its tables** with `tableSource`, as for your own tables. Do this for every package that doesn't handle the hooks yet:
+
+```ts
+// @strutvane/auth: until it handles privacy.erase (strutvane-auth#70), declare its per-user tables.
+// Its user_id columns are text without a foreign key to users, so nothing cascades when the account
+// row goes: without these, a deleted user's sessions (IP address, user agent) and team memberships stay.
+// The tables have no tenant column: every source here is global. Secrets (token digests, keys) are not exported.
+tableSource({ name: 'auth-sessions', table: 'auth_sessions', scope: 'global', order: 980, match: (u) => ({ user_id: u.id }),
+  columns: ['method', 'created_at', 'last_activity', 'expires_at', 'ip_address', 'user_agent'], erase: { strategy: 'delete' } }),
+tableSource({ name: 'auth-tokens', table: 'personal_access_tokens', scope: 'global', order: 980, match: (u) => ({ user_id: u.id }),
+  columns: ['name', 'abilities', 'created_at', 'last_used_at', 'expires_at'], erase: { strategy: 'delete' } }),
+tableSource({ name: 'auth-passkeys', table: 'passkeys', scope: 'global', order: 980, match: (u) => ({ user_id: u.id }),
+  columns: ['name', 'created_at', 'last_used_at'], erase: { strategy: 'delete' } }),
+tableSource({ name: 'auth-recovery-codes', table: 'two_factor_recovery_codes', scope: 'global', order: 980, match: (u) => ({ user_id: u.id }),
+  columns: ['seq'], erase: { strategy: 'delete' } }), // how many are left; never the codes
+tableSource({ name: 'auth-one-time-links', table: 'auth_one_time_tokens', scope: 'global', order: 980, match: (u) => ({ user_id: u.id }),
+  columns: ['purpose', 'created_at', 'expires_at'], erase: { strategy: 'delete' } }),
+tableSource({ name: 'auth-team-memberships', table: 'team_members', scope: 'global', order: 980, match: (u) => ({ user_id: u.id }),
+  columns: ['team_id', 'role'], erase: { strategy: 'delete' } }),
+```
+
+(`user_roles` has a foreign key to `users` with `ON DELETE CASCADE`, so it goes with the account. Pending team invitations are keyed by email address, not user id: erase them with a `definePrivacySource` if you keep them.)
 
 ```ts
 // @strutvane/comments: author and body

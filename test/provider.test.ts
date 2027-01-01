@@ -29,6 +29,7 @@ describe('PrivacyServiceProvider', () => {
       'notes',
       'privacy.consents',
       'privacy.requests',
+      'privacy.packages',
       'account',
     ])
     expect(EXPORT_JOB).toBe('privacy.export')
@@ -149,17 +150,19 @@ describe('PrivacyServiceProvider', () => {
       ['notes', 'tenant', 'delete', '30 days'],
       ['privacy.consents', 'tenant', 'pseudonymise', '-'],
       ['privacy.requests', 'tenant', 'retain', '-'],
+      ['privacy.packages', 'global', 'delete', '-'],
       ['account', 'global', 'delete', '-'],
     ])
-    expect(sources.data).toHaveLength(4)
+    expect(sources.data).toHaveLength(5)
     const prune = await command(fx, 'privacy:prune').run({ flags: {}, out })
     expect(prune.data).toMatchObject({ sources: { notes: 0 }, exportsExpired: 0 })
     expect(lines.at(-1)).toMatch(/^Pruned 0 source record/)
     const processed = await command(fx, 'privacy:process').run({ flags: {}, out })
     expect(processed.data).toEqual({ exports: 0, erasures: 0 })
-    await expect(
-      command(fx, 'privacy:prune').run({ flags: { tenant: 'not-a-uuid' }, out }),
-    ).rejects.toThrow(/UUID/)
+    // A malformed --tenant is a usage error (exit 2) with the fix, never a crash (#30).
+    const bad = await command(fx, 'privacy:prune').run({ flags: { tenant: 'not-a-uuid' }, out })
+    expect(bad).toEqual({ data: { code: 'tenant_invalid' }, exitCode: 2 })
+    expect(lines.at(-1)).toMatch(/--tenant must be a tenant id \(a UUID\)/)
   })
 })
 

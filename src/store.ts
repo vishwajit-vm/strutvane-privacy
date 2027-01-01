@@ -12,7 +12,12 @@
  *
  * @module
  */
-import { currentTenant, type SqlFragment, sql } from '@strutvane/framework/database'
+import {
+  type Connection,
+  currentTenant,
+  type SqlFragment,
+  sql,
+} from '@strutvane/framework/database'
 import {
   jsonValue,
   type ModelRow,
@@ -458,6 +463,17 @@ export class PrivacyStore {
    */
   transaction<T>(work: () => Promise<T>): Promise<T> {
     return this.#requestModel.transaction(work)
+  }
+
+  /**
+   * The app's connection, the one {@link transaction} runs on: statements run on it inside
+   * `transaction(work)` join that transaction (the `privacy.erase` hook hands it to handlers).
+   *
+   * @example
+   * await store.transaction(() => store.connection().run(statement))
+   */
+  connection(): Connection {
+    return this.#requestModel.connection()
   }
 
   /**
