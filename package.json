@@ -1,6 +1,6 @@
 {
   "name": "@strutvane/privacy",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "GDPR tools for a Strutvane app: personal-data export and erasure through a source registry, consent records and retention, tenant-scoped and deny by default. Not legal advice.",
   "keywords": [
     "strutvane",
