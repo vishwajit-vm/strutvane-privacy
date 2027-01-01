@@ -5,6 +5,8 @@
  *   where the app and its packages declare the personal data they hold.
  * - **The service** ({@link PrivacyToken}): `hasConsent()`, `privacyRef()`, and the operations
  *   the API and commands use.
+ * - **Hooks for other packages** ({@link PRIVACY_COLLECT_HOOK}, {@link PRIVACY_ERASE_HOOK}): how a
+ *   package exports and erases what it holds about a person without importing this one.
  * - **Seams the app may bind:** {@link PrivacyReauthToken} (re-authentication for erasures),
  *   {@link PrivacyTenantsToken} (the tenants a user belongs to).
  *
@@ -27,6 +29,14 @@ export {
   type PrivacyProblemCode,
 } from './errors.ts'
 export { EXPORT_FORMAT } from './exporter.ts'
+export {
+  PACKAGES_SOURCE,
+  PRIVACY_COLLECT_HOOK,
+  PRIVACY_ERASE_HOOK,
+  type PrivacyCollectPayload,
+  type PrivacyErasePayload,
+  type PrivacyHookSubject,
+} from './hooks.ts'
 export { type PlainData, SourceDataError, toPlainData } from './json.ts'
 export { formatMessage, type MessageCatalog, PRIVACY_MESSAGES_EN } from './messages.ts'
 export {

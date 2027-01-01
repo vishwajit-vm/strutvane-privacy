@@ -47,7 +47,7 @@ import {
   UrlSignerToken,
 } from '@strutvane/framework'
 import type { Logger } from '@strutvane/framework/contracts'
-import { ClockToken, EventBusToken, LoggerToken } from '@strutvane/framework/core'
+import { ClockToken, EventBusToken, HooksToken, LoggerToken } from '@strutvane/framework/core'
 import { currentTenant } from '@strutvane/framework/database'
 import { type DispatchOptions, defineJob, QueueManagerToken } from '@strutvane/framework/queue'
 import { AuditChain } from './audit.ts'
@@ -56,6 +56,7 @@ import { privacyCommands } from './commands.ts'
 import { PrivacyReauthToken } from './confirm.ts'
 import { configError, errorFields as errorFieldsOf } from './errors.ts'
 import { ExportFiles } from './files.ts'
+import { packagesSource } from './hooks.ts'
 import { createHandlers, type PrivacyHandlers } from './http/handlers.ts'
 import { createLimiter } from './limiter.ts'
 import { createNotifier, type PrivacyBus } from './notify.ts'
@@ -194,6 +195,15 @@ export class PrivacyServiceProvider extends ServiceProvider {
     const store = new PrivacyStore({ tenant: () => currentTenant(), tenancy })
     const registry = container.make(PrivacyRegistryToken)
     registry.register(...builtinSources(store))
+    // What other packages hold about the person (auth's sessions, tokens, team memberships…),
+    // reached through the privacy.collect / privacy.erase hooks: add-ons can't import this
+    // package to register sources of their own (#30).
+    registry.register(
+      packagesSource(
+        () => (container.has(HooksToken) ? container.make(HooksToken) : undefined),
+        () => store.connection(),
+      ),
+    )
     const exportJob = defineJob<{ readonly id: string }>({
       name: EXPORT_JOB,
       tries: 1,

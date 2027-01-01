@@ -10,15 +10,15 @@
  *
  * In a tenancy app the privacy tables are per tenant, the ORM refuses them outside a tenant, and
  * 0.4.2 has no way to list tenants (RFC §11 gap 6). So `--tenant=<uuid>` (repeatable) names the
- * tenants to work in; without it, a tenancy app gets an error that says so, and an app without
+ * tenants to work in; without it, a tenancy app gets a usage error (exit code 2) that says so, and an app without
  * tenancy works on everything.
  *
  * @module
  */
 import type { AnyCommand } from '@strutvane/framework/console'
-import { defineCommand } from '@strutvane/framework/console'
+import { defineCommand, EXIT } from '@strutvane/framework/console'
 import { runWithTenant } from '@strutvane/framework/database'
-import { configError, isTenantRequired } from './errors.ts'
+import { isTenantRequired } from './errors.ts'
 import type { PrivacyService } from './service.ts'
 import type { PrivacyRegistry } from './source.ts'
 
@@ -84,11 +84,12 @@ export function privacyCommands(
       examples: ['node strut privacy:process', 'node strut privacy:process --tenant=<uuid>'],
       async run(ctx) {
         const totals = { exports: 0, erasures: 0 }
-        await perTenant(ctx.flags.tenant, run, async () => {
+        const usage = await perTenant(ctx.flags.tenant, run, async () => {
           const done = await service().processDue()
           totals.exports += done.exports
           totals.erasures += done.erasures
         })
+        if (usage !== undefined) return usageError(ctx.out, usage)
         ctx.out.success(`Finished ${totals.exports} export(s) and ${totals.erasures} erasure(s).`)
         return { data: totals }
       },
@@ -107,7 +108,7 @@ export function privacyCommands(
           codesExpired: 0,
           requests: 0,
         }
-        await perTenant(ctx.flags.tenant, run, async (tenant) => {
+        const usage = await perTenant(ctx.flags.tenant, run, async (tenant) => {
           const counts = await service().prune(tenant)
           for (const [name, count] of Object.entries(counts.sources))
             totals.sources[name] = (totals.sources[name] ?? 0) + count
@@ -115,6 +116,7 @@ export function privacyCommands(
           totals.codesExpired += counts.codesExpired
           totals.requests += counts.requests
         })
+        if (usage !== undefined) return usageError(ctx.out, usage)
         const pruned = Object.values(totals.sources).reduce((sum, count) => sum + count, 0)
         ctx.out.success(
           `Pruned ${pruned} source record(s), ${totals.exportsExpired} expired export(s), ${totals.codesExpired} expired confirmation(s) and ${totals.requests} old request(s).`,
@@ -135,7 +137,7 @@ export function privacyCommands(
       async run(ctx) {
         const results: Record<string, unknown>[] = []
         let broken = false
-        await perTenant(ctx.flags.tenant, run, async (tenant) => {
+        const usage = await perTenant(ctx.flags.tenant, run, async (tenant) => {
           const result = await service().verifyAudit()
           results.push({ tenant: tenant ?? null, ...result })
           const where = tenant === undefined ? '' : ` (tenant ${tenant})`
@@ -150,40 +152,70 @@ export function privacyCommands(
             )
           }
         })
+        if (usage !== undefined) return usageError(ctx.out, usage)
         return broken ? { data: results, exitCode: 3 } : { data: results }
       },
     }),
   ]
 }
 
+/** The usage problems of the `--tenant` flag: a mistake in the command line, never a bug. */
+const USAGE = {
+  tenant_required:
+    'The privacy tables are kept per tenant in this app: name the tenants with --tenant=<uuid> (repeatable), for example node strut privacy:audit-verify --tenant=<uuid>.',
+  tenant_invalid: '--tenant must be a tenant id (a UUID), for example --tenant=<uuid>.',
+} as const
+
+/** A usage problem's stable code (the `--json` envelope's `data.code`). */
+type UsageCode = keyof typeof USAGE
+
+/**
+ * Report a usage problem the way the framework's own commands do: the fix on one line and exit
+ * code 2. Thrown instead, it reached the CLI as "Unexpected error … report the bug" (exit 1),
+ * which sent users to file a bug for a missing flag (strutvane-privacy#30).
+ */
+function usageError(
+  out: { warn(line: string): void },
+  code: UsageCode,
+): { readonly data: { readonly code: UsageCode }; readonly exitCode: typeof EXIT.USAGE } {
+  out.warn(USAGE[code])
+  return { data: { code }, exitCode: EXIT.USAGE }
+}
+
+/**
+ * Run `work` once (no `--tenant`) or in each named tenant. Resolves a usage code instead of
+ * running anything when the flag is malformed, or when a tenancy app needs `--tenant` (the ORM
+ * refuses tenant tables outside a tenant: fail closed).
+ */
 async function perTenant(
   flag: unknown,
   run: Runner,
   work: (tenant: string | undefined) => Promise<void>,
-): Promise<void> {
+): Promise<UsageCode | undefined> {
   const tenants = tenantList(flag)
-  await run(async () => {
+  if (tenants === undefined) return 'tenant_invalid'
+  return run(async (): Promise<UsageCode | undefined> => {
     if (tenants.length === 0) {
       try {
         await work(undefined)
       } catch (error) {
-        // A tenancy app: the ORM refuses tenant tables outside a tenant (fail closed).
-        if (isTenantRequired(error))
-          throw configError(
-            'the privacy tables are kept per tenant: name the tenants with --tenant=<uuid> (repeatable)',
-          )
+        if (isTenantRequired(error)) return 'tenant_required'
         throw error
       }
-      return
+      return undefined
     }
     for (const tenant of tenants) await runWithTenant(tenant, () => work(tenant))
+    return undefined
   })
 }
 
-function tenantList(value: unknown): string[] {
-  const list = value === undefined ? [] : Array.isArray(value) ? value : [value]
-  for (const tenant of list)
-    if (typeof tenant !== 'string' || !UUID.test(tenant))
-      throw configError('--tenant must be a tenant id (a UUID)')
-  return (list as string[]).map((tenant) => tenant.toLowerCase())
+/** The `--tenant` values, lowercased, or `undefined` when one is not a UUID. */
+function tenantList(value: unknown): string[] | undefined {
+  const list: readonly unknown[] = value === undefined ? [] : Array.isArray(value) ? value : [value]
+  const tenants: string[] = []
+  for (const tenant of list) {
+    if (typeof tenant !== 'string' || !UUID.test(tenant)) return undefined
+    tenants.push(tenant.toLowerCase())
+  }
+  return tenants
 }
