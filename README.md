@@ -13,7 +13,7 @@ GDPR tooling for a [Strutvane](https://github.com/vishwajit-vm/strutvane) app: p
 | Package | `@strutvane/privacy` (0.1.0 on npm) |
 | Needs | `@strutvane/framework` `^0.4.0 || ^0.5.0 || ^0.6.0` (peer; tested on 0.5.8) |
 | Design | [`RFC.md`](./RFC.md) (threat model in §14) |
-| License | MIT |
+| License | MIT © Vishwajit Mall |
 
 ## Install
 
@@ -215,3 +215,9 @@ Errors are RFC 9457 problems with stable codes (`privacy_not_found`, `privacy_re
 ## Not in 0.1
 
 The UI (settings pages, the admin page, a cookie banner); files inside exports (one JSON document for now); an inventory generated from column markers (needs the framework's personal-data metadata); crypto-shredding; legal holds beyond `retain`. See RFC §2 and §11.
+
+## Author
+
+Strutvane is created and maintained by **Vishwajit Mall** — [@vishwajitvm](https://github.com/vishwajitvm) · vishwajitmall50@gmail.com
+
+Trademarks: see [TRADEMARKS.md](TRADEMARKS.md).
